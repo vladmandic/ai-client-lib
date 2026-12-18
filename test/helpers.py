@@ -46,6 +46,30 @@ def video_prompt_name(value: str) -> str:
     return name
 
 
+def video_output_stem(model: str, prompt_name: str, workflow: str, provider: str) -> str:
+    """Build the prompt-model-workflow-provider stem used for output files."""
+    components = []
+    for value in (prompt_name, model, workflow, provider):
+        component = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-._")
+        if not component:
+            raise ValueError("output path components must include filename-safe characters")
+        components.append(component)
+    return "-".join(components)
+
+
+def existing_video_output(output_dir: Path, stem: str) -> Path | None:
+    """Return the first non-empty base or numbered output file for the stem, if any."""
+    index = 1
+    while True:
+        suffix = "" if index == 1 else f"-{index}"
+        output = output_dir / f"{stem}{suffix}.mp4"
+        if output.is_file() and output.stat().st_size > 0:
+            return output
+        if not output.exists():
+            return None
+        index += 1
+
+
 def reserve_video_output_path(
     output_dir: Path,
     model: str,
@@ -55,14 +79,7 @@ def reserve_video_output_path(
 ) -> Path:
     """Reserve a numbered MP4 path using prompt-model-workflow-provider order."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    components = []
-    for value in (prompt_name, model, workflow, provider):
-        component = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-._")
-        if not component:
-            raise ValueError("output path components must include filename-safe characters")
-        components.append(component)
-
-    stem = "-".join(components)
+    stem = video_output_stem(model, prompt_name, workflow, provider)
     index = 1
     while True:
         suffix = "" if index == 1 else f"-{index}"
@@ -104,6 +121,49 @@ def save_media_bytes(items: list[bytes], output_path: str | os.PathLike[str]) ->
         indexed_path = out_path.parent / f"{out_path.stem}_{idx}{out_path.suffix}"
         indexed_path.write_bytes(item)
         log.info(f'Output: path="{indexed_path}" index={idx} ')
+
+
+def dump_request(request: dict[str, Any], *, limit: int = 120) -> None:
+    """Log the request payload with long values (e.g. base64 data) truncated."""
+    log.info("Request: %s", _truncate(request, limit))
+
+
+def _truncate(value: Any, limit: int) -> Any:
+    """Return a copy with long strings replaced by prefix and length."""
+    if isinstance(value, str):
+        if len(value) <= limit:
+            return value
+        return f"{value[:limit]!r}... <truncated, {len(value)} chars>"
+    if isinstance(value, dict):
+        return {key: _truncate(item, limit) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [ _truncate(item, limit) for item in value ]
+    return value
+
+
+FAILURE_DATA_KEYS = ("failCode", "failMsg", "costTime", "creditsConsumed", "createTime", "completeTime", "successFlag")
+
+
+def report_failure(client: Any, response: Any) -> None:
+    """Re-query a failed task once and log everything the provider exposes about it."""
+    request_id = response.request_id
+    log.error("Task did not complete: task_id=%s error=%s fail_code=%s", request_id, response.error, response.fail_code)
+    if not request_id:
+        return
+    try:
+        fresh = client.status(request_id)
+    except Exception as err:  # pylint: disable=broad-exception-caught
+        log.error("Re-query failed: %s", err)
+        return
+    log.error("Re-query task %s: status=%s error=%s", request_id, fresh.status, fresh.error)
+    if fresh.task_params is not None:
+        params = fresh.task_params if isinstance(fresh.task_params, str) else json.dumps(fresh.task_params, ensure_ascii=False)
+        log.error("Provider-echoed params: %s", _truncate(params, 4000))
+    raw = fresh.raw_response if isinstance(fresh.raw_response, dict) else {}
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+    for key in FAILURE_DATA_KEYS:
+        if key in data:
+            log.error("  %s: %s", key, data[key])
 
 
 def process_response(client: Any, response: Any, output_path: str | os.PathLike[str] | None) -> None:

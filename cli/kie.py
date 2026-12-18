@@ -54,6 +54,7 @@ class Kie(ProviderHttpClient):
         record = self.resources.stats.start("submit")
         api_key = self._key_for_request()
         prepared_image, prepared_video = self._prepare_media(image, video, record.correlation_id, api_key)
+        self._normalize_resolution(model, kwargs)
         body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs)
         response = self._request("POST", "/api/v1/jobs/createTask", record.correlation_id, body, api_key, operation="submit")
         task_id = self._task_id(response)
@@ -88,6 +89,7 @@ class Kie(ProviderHttpClient):
         record = self.resources.stats.start("submit_async")
         api_key = self._key_for_request()
         prepared_image, prepared_video = self._prepare_media(image, video, record.correlation_id, api_key)
+        self._normalize_resolution(model, kwargs)
         body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs)
         body["callBackUrl"] = webhook
         response = self._request("POST", "/api/v1/jobs/createTask", record.correlation_id, body, api_key, operation="submit_async")
@@ -272,6 +274,50 @@ class Kie(ProviderHttpClient):
             self.resources.stats.end_http()
             self.resources.release()
 
+    @staticmethod
+    def _normalize_resolution(model: str, kwargs: dict[str, Any]) -> None:
+        """Spell resolutions the way each KIE model expects.
+
+        Most KIE video models take an uppercase P (480P/720P/1080P), but Muse
+        Video 2.0 only accepts lowercase ``720p`` and rejects anything else with
+        "resolution is not within the range of allowed options".
+        """
+        resolution = kwargs.get("resolution")
+        if not isinstance(resolution, str):
+            return
+        normalized_model = re.sub(r"[^a-z0-9]+", "", model.lower())
+        if "muse" in normalized_model:
+            kwargs["resolution"] = resolution.lower()
+        else:
+            kwargs["resolution"] = resolution.upper()
+
+    # KIE models that spell the output-aspect field ``ratio`` (all documented KIE
+    # video models that use ``aspect_ratio`` are handled by renaming below).
+    _RATIO_MODELS = ("kling", "muse")
+    # Models whose aspect enum spells the auto value ``adaptive`` instead of ``auto``.
+    _ADAPTIVE_MODELS = ("wan30", "happywan")
+
+    @classmethod
+    def _normalize_aspect_field(cls, model: str, input_data: dict[str, Any]) -> None:
+        """Rename the aspect-ratio field to the spelling each model family accepts.
+
+        Sending ``ratio`` to a model that expects ``aspect_ratio`` makes KIE reject
+        the task with "unsupported field: ratio" (e.g. ``wan/3-0-video``,
+        ``happywan/video``, ``seedream``, ``minimax``, ``pixverse``). ``ratio``
+        stays only for the families that document it (``kling``, ``muse``); the
+        ``auto`` value maps to ``adaptive`` where that is the enum spelling.
+        """
+        normalized_model = re.sub(r"[^a-z0-9]+", "", model.lower())
+        ratio = input_data.pop("ratio", None)
+        if ratio is None:
+            return
+        if any(family in normalized_model for family in cls._RATIO_MODELS):
+            input_data["ratio"] = ratio
+            return
+        if any(family in normalized_model for family in cls._ADAPTIVE_MODELS):
+            ratio = "adaptive" if ratio == "auto" else ratio
+        input_data["aspect_ratio"] = ratio
+
     @classmethod
     def _body(
         cls,
@@ -286,15 +332,27 @@ class Kie(ProviderHttpClient):
         validation_image = references[0] if references else None
         workflow = validate_workflow_inputs(model, validation_image, video, workflow)
         input_data = {"prompt": prompt, **kwargs}
+        cls._normalize_aspect_field(model, input_data)
         if "seedream" in model.lower():
             input_data.setdefault("quality", "basic")
             input_data.setdefault("aspect_ratio", "1:1")
-        if workflow in {"image-to-image", "image-to-video", "edit"}:
+        if workflow in {"image-to-image", "image-to-video", "edit", "reference-to-video"}:
             image_urls = list(references)
             if any(not url.startswith(("http://", "https://", "oss://")) for url in image_urls):
                 raise CapabilityError("KIE image workflows require a public image URL")
             normalized_model = re.sub(r"[^a-z0-9]+", "", model.lower())
             if "wan30" in normalized_model:
+                input_data["reference_image_urls"] = image_urls
+            elif "kling45" in normalized_model:
+                input_data["first_frame_url"] = image_urls[0]
+                if len(image_urls) == 2:
+                    input_data["end_frame_url"] = image_urls[1]
+            elif "muse" in normalized_model:
+                if workflow == "image-to-video":
+                    input_data["first_frame_url"] = image_urls[0]
+                else:
+                    input_data["reference_images"] = image_urls
+            elif workflow == "reference-to-video":
                 input_data["reference_image_urls"] = image_urls
             elif "banana" in model.lower() or "z-image" in model.lower():
                 input_data["image_input"] = image_urls
@@ -400,8 +458,31 @@ class Kie(ProviderHttpClient):
             status=status,
             result=result,
             error=str(error) if error else None,
+            fail_code=str(data.get("failCode")) if data.get("failCode") is not None else None,
+            task_params=_decode_task_params(data),
             raw_response=response,
             correlation_id=correlation_id,
             raw_request=raw_request,
             media_url=media_url,
         )
+
+
+def _decode_task_params(data: dict[str, Any]) -> Any:
+    """Best-effort decode of the provider-echoed task parameters."""
+    if not isinstance(data, dict):
+        return None
+    params = data.get("param") or data.get("paramJson")
+    if params is None:
+        return None
+    if not isinstance(params, str):
+        return params
+    try:
+        decoded = json.loads(params)
+    except (json.JSONDecodeError, TypeError):
+        return params
+    if isinstance(decoded, dict) and isinstance(decoded.get("input"), str):
+        try:
+            decoded["input"] = json.loads(decoded["input"])
+        except (json.JSONDecodeError, TypeError):
+            pass
+    return decoded

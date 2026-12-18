@@ -14,7 +14,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cli.fal import Fal
 from srv.logger import init, log
-from test.helpers import process_response, reserve_video_output_path, video_prompt_name
+from test.helpers import (
+    dump_request,
+    existing_video_output,
+    process_response,
+    report_failure,
+    reserve_video_output_path,
+    video_output_stem,
+    video_prompt_name,
+)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 
@@ -51,6 +59,13 @@ def main() -> None:
         parser.error("FAL_API_KEY environment variable not set")
 
     workflow = "i2v" if args.image else "t2v"
+    existing = existing_video_output(
+        REPOSITORY_ROOT / "tmp",
+        video_output_stem(args.model, video_prompt_name(args.prompt), workflow, "fal"),
+    )
+    if existing is not None:
+        log.info('Output already exists, skipping generation: path="%s"', existing)
+        return
     output = reserve_video_output_path(
         REPOSITORY_ROOT / "tmp",
         args.model,
@@ -71,8 +86,10 @@ def main() -> None:
         }
         if args.image:
             request["image"] = args.image
+        dump_request(request)
         response = client.submit(**request)
         if response.status != "completed":
+            report_failure(client, response)
             raise RuntimeError(f"Fal generation {response.request_id} did not complete: {response.error}")
         process_response(client, response, output)
         if not output.is_file() or output.stat().st_size == 0:

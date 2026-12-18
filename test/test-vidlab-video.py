@@ -13,7 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cli.client import Client
 from srv.logger import init, log
-from test.helpers import process_response, reserve_video_output_path, video_prompt_name
+from test.helpers import (
+    dump_request,
+    existing_video_output,
+    process_response,
+    report_failure,
+    reserve_video_output_path,
+    video_output_stem,
+    video_prompt_name,
+)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 
@@ -40,12 +48,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate a VidLab video with optional reference images")
     parser.add_argument("--model", required=True, help="VidLab video model identifier")
     parser.add_argument("--prompt", required=True, help="Prompt text or path to a UTF-8 text file")
+    parser.add_argument("--image", help="Starting image URL or local path (selects image-to-video)")
     parser.add_argument(
-        "--image",
-        dest="images",
+        "--reference-image",
+        "--ref",
+        dest="reference_images",
         action="append",
         default=[],
-        help="Reference image URL or local path; may be supplied multiple times",
+        help="Reference image URL or local path; repeat for R2V (up to 20; cite as @Image 1, @Image 2 in the prompt)",
     )
     parser.add_argument("--duration", type=_positive_int, default=5, help="Duration in seconds (default: 5)")
     parser.add_argument(
@@ -56,10 +66,27 @@ def main() -> None:
     parser.add_argument("--ar", default="16:9", help="Aspect ratio (default: 16:9)")
     args = parser.parse_args()
 
+    if args.image and args.reference_images:
+        parser.error("--image and --reference-image cannot be used together")
+    if len(args.reference_images) > 20:
+        parser.error("VidLab reference-to-video accepts at most 20 reference images")
+
     if not os.environ.get("VIDLAB_API_KEY"):
         parser.error("VIDLAB_API_KEY environment variable not set")
 
-    workflow = "i2v" if args.images else "t2v"
+    if args.reference_images:
+        workflow = "r2v"
+    elif args.image:
+        workflow = "i2v"
+    else:
+        workflow = "t2v"
+    existing = existing_video_output(
+        REPOSITORY_ROOT / "tmp",
+        video_output_stem(args.model, video_prompt_name(args.prompt), workflow, "vidlab"),
+    )
+    if existing is not None:
+        log.info('Output already exists, skipping generation: path="%s"', existing)
+        return
     output = reserve_video_output_path(
         REPOSITORY_ROOT / "tmp",
         args.model,
@@ -68,7 +95,13 @@ def main() -> None:
         "vidlab",
     )
     client = Client(provider="vidlab")
-    log.info('VidLab request: model="%s" images=%d output="%s"', args.model, len(args.images), output)
+    log.info(
+        'VidLab request: model="%s" workflow="%s" images=%d output="%s"',
+        args.model,
+        workflow,
+        len(args.reference_images) + (1 if args.image else 0),
+        output,
+    )
     try:
         request = {
             "model": args.model,
@@ -78,10 +111,14 @@ def main() -> None:
             "resolution": args.resolution,
             "aspect_ratio": args.ar,
         }
-        if args.images:
-            request["image"] = args.images
+        if args.image:
+            request["image"] = args.image
+        elif args.reference_images:
+            request["image"] = list(args.reference_images)
+        dump_request(request)
         response = client.submit(**request)
         if response.status != "completed":
+            report_failure(client, response)
             raise RuntimeError(f"VidLab generation {response.request_id} did not complete: {response.error}")
         process_response(client, response, output)
         if not output.is_file() or output.stat().st_size == 0:

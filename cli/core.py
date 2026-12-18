@@ -35,6 +35,7 @@ WORKFLOW_ALIASES = {
     "t2v": "text-to-video",
     "i2v": "image-to-video",
     "v2v": "video-to-video",
+    "r2v": "reference-to-video",
 }
 
 # Caller supplies the complete provider payload (media fields included) in
@@ -66,6 +67,7 @@ def infer_workflow(
             "text-to-video",
             "image-to-video",
             "video-to-video",
+            "reference-to-video",
             RAW_WORKFLOW,
         }:
             raise CapabilityError(f"unsupported workflow: {workflow}")
@@ -104,7 +106,7 @@ def validate_workflow_inputs(
     )
     if selected_workflow == RAW_WORKFLOW:
         return selected_workflow
-    requires_image = selected_workflow in {"image-to-image", "image-to-video", "edit"}
+    requires_image = selected_workflow in {"image-to-image", "image-to-video", "edit", "reference-to-video"}
     requires_video = selected_workflow == "video-to-video"
     if requires_image and (image is None or video is not None):
         raise CapabilityError(f"{selected_workflow} workflow requires an image and no video")
@@ -250,6 +252,8 @@ class Response:
     status: str | None = None
     result: Any = None
     error: str | None = None
+    fail_code: str | None = None
+    task_params: Any = None
     raw_request: Any = None
     raw_response: Any = None
     media_url: str | list[str] | None = None
@@ -264,6 +268,10 @@ class Response:
 
     def __str__(self) -> str:
         return f'Response(id="{self.request_id}" status="{self.status}" error="{self.error}" media="{self.media_url}" result="{self.result}")'
+
+    def error_summary(self) -> str:
+        """Return a one-line, machine-readable summary of the failure."""
+        return f"failCode={self.fail_code!r} error={self.error!r} taskId={self.request_id!r}"
 
     @property
     def media_urls(self) -> list[str]:

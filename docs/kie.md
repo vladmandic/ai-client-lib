@@ -39,6 +39,7 @@ Verified model examples:
 - `pixverse-v6/image-to-video`: confirms image-to-video with `input.image_urls`, up to two HTTP/HTTPS/OSS image URLs, and video options such as duration and quality.
 - `minimax-h3/text-to-video`: confirms text-to-video fields including required `aspect_ratio` and duration.
 - `minimax-h3/image-to-video`: confirms image-to-video using `first_frame_url` and/or `last_frame_url`, rather than `image_urls`.
+- `muse/video-2-0`: single model for create/edit/continue; reference images use `reference_images` (up to 20, cited as `@Image1`, `@Image2`, ... in the prompt), edits use `reference_videos`, continuations use `previous_video`; duration is 4-30 whole seconds, resolution is `720p` only. For an image-as-opening-frame request the adapter sends a single image as `first_frame_url` when the workflow is image-to-video, and as `reference_images` with workflow `r2v` (test CLI: `--image` selects first-frame, `--ref` selects `reference_images`).
 - Both examples accept an optional `callBackUrl` and can be polled through the unified task-details endpoint.
 
 ## Manual video generation

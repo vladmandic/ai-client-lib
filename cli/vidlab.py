@@ -264,6 +264,8 @@ class Vidlab(ProviderHttpClient):
             input_data["images"] = [
                 self._prepare_image(reference, correlation_id, api_key) for reference in references
             ]
+            if selected_workflow == "reference-to-video" and self._accepts_image_mode(model):
+                input_data["image_mode"] = "reference"
         if video is not None:
             raise CapabilityError("VidLab video input is not documented for these models")
         body: dict[str, Any] = {"model": model, "input": input_data}
@@ -322,6 +324,11 @@ class Vidlab(ProviderHttpClient):
             return str(response["data"]["id"])
         except (KeyError, TypeError) as error:
             raise ProviderError("VidLab response did not include a generation id") from error
+
+    @staticmethod
+    def _accepts_image_mode(model: str) -> bool:
+        """VidLab validates input fields per model; magi-2 rejects ``image_mode``."""
+        return "magi" not in model.lower()
 
     @staticmethod
     def _generation(response: Any) -> dict[str, Any]:

@@ -51,6 +51,20 @@ response = client.submit(
 response.bytes[0]  # MP4 file bytes
 ```
 
+For reference-to-video (e.g. `muse-video-2`, up to 20 reference images cited as `@Image 1`..`@Image 20` in the prompt), pass the references as a list with `workflow="r2v"`; the adapter then adds `image_mode: "reference"` so a single image is used as a reference instead of a first frame:
+
+```python
+response = client.submit(
+    model="muse-video-2",
+    workflow="r2v",
+    prompt="A slow push-in on the product in @Image 1",
+    image=["samples/char-product.jpg"],
+    duration=5,
+)
+```
+
+With `workflow="i2v"` and a single image the adapter sends no `image_mode`, which the model interprets as first-frame (the default for one image alone).
+
 VidLab accepts a `max_cost_usd` limit at the top level of the request. Pass it as a keyword argument to prevent a generation from exceeding a chosen amount.
 
 ## Asynchronous generation and webhooks
