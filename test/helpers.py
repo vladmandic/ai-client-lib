@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from cli.core import ProviderError
 from srv.logger import log
 
 if TYPE_CHECKING:
@@ -144,10 +145,24 @@ def _truncate(value: Any, limit: int) -> Any:
 FAILURE_DATA_KEYS = ("failCode", "failMsg", "costTime", "creditsConsumed", "createTime", "completeTime", "successFlag")
 
 
-def report_failure(client: Any, response: Any) -> None:
+def submit_client(client: Any, provider: str, request: dict[str, Any]) -> Any:
+    """Submit a generation; on provider errors log the message plus the request and exit cleanly."""
+    dump_request(request)
+    try:
+        return client.submit(**request)
+    except ProviderError as err:
+        status = getattr(err, "status_code", None)
+        log.error("Provider error: provider=%s status=%s error=%s", provider, status, err)
+        log.error("Failed request: %s", _truncate(request, 2000))
+        raise SystemExit(1) from None
+
+
+def report_failure(client: Any, response: Any, request: dict[str, Any] | None = None) -> None:
     """Re-query a failed task once and log everything the provider exposes about it."""
     request_id = response.request_id
     log.error("Task did not complete: task_id=%s error=%s fail_code=%s", request_id, response.error, response.fail_code)
+    if request is not None:
+        log.error("Failed request: %s", _truncate(request, 2000))
     if not request_id:
         return
     try:

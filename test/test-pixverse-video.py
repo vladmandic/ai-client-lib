@@ -15,11 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from cli.pixverse import Pixverse
 from srv.logger import init, log
 from test.helpers import (
-    dump_request,
     existing_video_output,
     process_response,
     report_failure,
     reserve_video_output_path,
+    submit_client,
     video_output_stem,
     video_prompt_name,
 )
@@ -128,11 +128,10 @@ def main() -> None:
                 }
                 for index, image in enumerate(args.reference_images, start=1)
             ]
-        dump_request(request)
-        response = client.submit(**request)
+        response = submit_client(client, "PixVerse", request)
         if response.status != "completed":
-            report_failure(client, response)
-            raise RuntimeError(f"PixVerse generation {response.request_id} did not complete: {response.error}")
+            report_failure(client, response, request)
+            raise SystemExit(1)
         process_response(client, response, output)
         if not output.is_file() or output.stat().st_size == 0:
             raise RuntimeError(f"PixVerse generation {response.request_id} produced no video at {output}")

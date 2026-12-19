@@ -278,15 +278,15 @@ class Kie(ProviderHttpClient):
     def _normalize_resolution(model: str, kwargs: dict[str, Any]) -> None:
         """Spell resolutions the way each KIE model expects.
 
-        Most KIE video models take an uppercase P (480P/720P/1080P), but Muse
-        Video 2.0 only accepts lowercase ``720p`` and rejects anything else with
-        "resolution is not within the range of allowed options".
+        Most KIE video models accept lowercase (`480p`/`720p`/`1080p`); Muse
+        Video 2.0 is lowercase and `720p`-only, and Kling 4.5 Preview rejects
+        uppercase with "resolution must be one of 480p, 1080p".
         """
         resolution = kwargs.get("resolution")
         if not isinstance(resolution, str):
             return
         normalized_model = re.sub(r"[^a-z0-9]+", "", model.lower())
-        if "muse" in normalized_model:
+        if "muse" in normalized_model or "kling45" in normalized_model:
             kwargs["resolution"] = resolution.lower()
         else:
             kwargs["resolution"] = resolution.upper()

@@ -1,5 +1,13 @@
 mkdir -p converted && find . -maxdepth 1 -type f -name '*.mp4' -size +9M -exec ffmpeg -n -i {} -c:v av1_nvenc -preset p5 -rc vbr -cq 26 -b:v 0 -c:a copy converted/{} \;
 
+ffmpeg -n -i input.mp4 \
+  -c:v av1_nvenc -preset p7 -tune hq -multipass fullres \
+  -rc vbr -cq 35 -b:v 0 \
+  -pix_fmt p010le \
+  -spatial-aq 1 -temporal-aq 1 -aq-strength 10 \
+  -rc-lookahead 32 \
+  -c:a copy output.mp4
+
 python test/test-pixverse-video.py --model v6 --prompt samples/prompt-madmax.txt --image samples/char-madmax.jpg --duration 6 --resolution 1080p
 python test/test-pixverse-video.py --model v6 --prompt samples/prompt-toon.txt --image samples/char-toon.jpg --duration 6 --resolution 1080p
 python test/test-pixverse-video.py --model v6 --prompt samples/prompt-sensual.txt --image samples/char-sensual.jpg --duration 6 --resolution 1080p
