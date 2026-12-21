@@ -7,9 +7,14 @@ Endpoints (https://docs.platform.pixverse.ai/, verified 2026-11-21), all under
     text-to-video        POST /video/text/generate       c1, c1/text-to-video
     image-to-video       POST /video/img/generate        c1/image-to-video
     transition           POST /video/transition/generate c1/transition
-    reference-to-video   POST /video/fusion/generate     c1/reference-to-video (alias c1/fusion)
+    reference-to-video   POST /video/fusion/generate     v7, c1/reference-to-video (alias c1/fusion)
     status               GET  /video/result/{video_id}
     image upload         POST /image/upload              multipart `image` or `image_url`
+    media upload         POST /media/upload              multipart `file` or `file_url` (video/audio)
+
+V7 fusion also accepts `audio_references` (up to 5 clips, each 3-30 s,
+30 s total, 15 MB per clip); remote URLs and local files are uploaded
+automatically like image references (POST /media/upload -> media_id).
 
 The model id sent to PixVerse is the part before the workflow token
 (`c1/reference-to-video` sends `model: "c1"`).
@@ -86,8 +91,26 @@ _BALANCE_CODES = {500090}
 _NOT_FOUND_CODES = {500008, 500085, 701009}
 _BUSY_CODES = {500044, 500069, 712008}
 _BAD_INPUT_CODES = {
-    400011, 400013, 400017, 400018, 400019, 400032, 500030, 500031, 500032, 500033,
-    500041, 500042, 500047, 500052, 500054, 500058, 500063, 500111, 701001, 701002,
+    400011,
+    400013,
+    400017,
+    400018,
+    400019,
+    400032,
+    500030,
+    500031,
+    500032,
+    500033,
+    500041,
+    500042,
+    500047,
+    500052,
+    500054,
+    500058,
+    500063,
+    500111,
+    701001,
+    701002,
     4000012,
 }
 
@@ -150,9 +173,7 @@ def verify_webhook_signature(
         if age > max_age_sec:
             return False
     signing_string = f"{timestamp}\n{nonce}\n{signing_payload(payload)}"
-    expected = base64.b64encode(
-        hmac.new(secret_key.encode("utf-8"), signing_string.encode("utf-8"), hashlib.sha256).digest()
-    ).decode("ascii")
+    expected = base64.b64encode(hmac.new(secret_key.encode("utf-8"), signing_string.encode("utf-8"), hashlib.sha256).digest()).decode("ascii")
     return hmac.compare_digest(expected, signature or "")
 
 
@@ -219,10 +240,7 @@ class Pixverse(ProviderHttpClient):
         del webhook
         webhook_id = kwargs.pop("webhook_id", None) or self.webhook_id
         if not webhook_id:
-            raise CapabilityError(
-                "PixVerse callbacks need a webhook_id registered at platform.pixverse.ai/webhook "
-                "(pass webhook_id or set PIXVERSE_WEBHOOK_ID)"
-            )
+            raise CapabilityError("PixVerse callbacks need a webhook_id registered at platform.pixverse.ai/webhook (pass webhook_id or set PIXVERSE_WEBHOOK_ID)")
         record = self.resources.stats.start("submit_async")
         api_key = self._key_for_request()
         trace_id = str(uuid4())
@@ -255,14 +273,34 @@ class Pixverse(ProviderHttpClient):
         """
         return self._upload({"image_url": image_url}, api_key, correlation_id)
 
-    def upload_image_file(self, path: str | os.PathLike[str], api_key: str | None = None,
-                          correlation_id: str | None = None) -> int:
+    def upload_image_file(self, path: str | os.PathLike[str], api_key: str | None = None, correlation_id: str | None = None) -> int:
         """Upload a local image (POST /image/upload, multipart `image`) and return its img_id."""
         path = os.fspath(path)
         with open(path, "rb") as media_file:
             data = media_file.read()
         content_type = mimetypes.guess_type(path)[0] or "image/png"
         return self._upload({"image": (os.path.basename(path), data, content_type)}, api_key, correlation_id)
+
+    def upload_media_file(self, path: str | os.PathLike[str], api_key: str | None = None, correlation_id: str | None = None) -> int:
+        """Upload a local video/audio file (POST /media/upload) and return its media_id.
+
+        For V7 fusion reference inputs: each clip 3-30 s, audio up to 15 MB
+        per file (mp3/wav/m4a/aac), video up to 50 MB (mp4/mov/webm).
+        """
+        path = os.fspath(path)
+        with open(path, "rb") as media_file:
+            data = media_file.read()
+        content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        return self._upload_media({"file": (os.path.basename(path), data, content_type)}, api_key)
+
+    def upload_media_url(self, url: str, api_key: str | None = None, correlation_id: str | None = None) -> int:
+        """Register a remote video/audio (POST /media/upload, `file_url`) -> media_id.
+
+        The URL must publicly serve a supported video or audio format under
+        the same per-clip limits as `upload_media_file`.
+        """
+        del correlation_id  # uploads are not tracked as generation records
+        return self._upload_media({"file_url": str(url)}, api_key)
 
     # ── request building ─────────────────────────────────────────────────────
 
@@ -283,10 +321,7 @@ class Pixverse(ProviderHttpClient):
         model_id, token = split_model(model)
         if workflow == RAW_WORKFLOW:
             if token is None:
-                raise CapabilityError(
-                    "PixVerse raw requests name the workflow in the model, e.g. c1/image-to-video, "
-                    f"c1/transition or c1/reference-to-video (got {model!r})"
-                )
+                raise CapabilityError(f"PixVerse raw requests name the workflow in the model, e.g. c1/image-to-video, c1/transition or c1/reference-to-video (got {model!r})")
             workflow = token
         elif workflow in WORKFLOW_TOKENS or token is not None:
             workflow = WORKFLOW_TOKENS.get(workflow or "", token)
@@ -336,6 +371,22 @@ class Pixverse(ProviderHttpClient):
                     ref["img_id"] = self._image_id(url, api_key, correlation_id)
                 resolved.append(ref)
             body["image_references"] = resolved
+            # V7-only: reference audio alongside images (<= 5 clips, each
+            # 3-30 s, 30 s total); earlier models reject audio_references.
+            audio_refs = body.pop("audio_references", None)
+            if audio_refs is not None:
+                if not isinstance(audio_refs, list) or not audio_refs:
+                    raise CapabilityError("audio_references must be a non-empty list")
+                resolved_audio = []
+                for ref in audio_refs:
+                    ref = dict(ref)
+                    url = ref.pop("audio_url", None)
+                    if "audio_media_id" not in ref:
+                        if url is None:
+                            raise CapabilityError("each PixVerse audio reference needs audio_media_id or audio_url")
+                        ref["audio_media_id"] = self._media_id(url, api_key, correlation_id)
+                    resolved_audio.append(ref)
+                body["audio_references"] = resolved_audio
         return workflow, body
 
     def _image_id(self, image: str | os.PathLike[str], api_key: str, correlation_id: str) -> int:
@@ -343,6 +394,12 @@ class Pixverse(ProviderHttpClient):
         if value.startswith(("http://", "https://")):
             return self.upload_image_url(value, api_key, correlation_id)
         return self.upload_image_file(value, api_key, correlation_id)
+
+    def _media_id(self, media: str | os.PathLike[str], api_key: str, correlation_id: str) -> int:
+        value = str(media)
+        if value.startswith(("http://", "https://")):
+            return self.upload_media_url(value, api_key, correlation_id)
+        return self.upload_media_file(value, api_key, correlation_id)
 
     # ── HTTP ────────────────────────────────────────────────────────────────
 
@@ -407,22 +464,42 @@ class Pixverse(ProviderHttpClient):
         self.resources.acquire()
         self.resources.stats.begin_http()
         try:
-            response = self.resources.pool.request(
-                "POST", f"{self.base_url}/image/upload", body=body, headers=headers, preload_content=True
-            )
+            response = self.resources.pool.request("POST", f"{self.base_url}/image/upload", body=body, headers=headers, preload_content=True)
             data = self._decode(response)
         finally:
             self.resources.stats.end_http()
             self.resources.release()
         if response.status >= 400:
-            raise HttpProviderError(response.status, f"PixVerse image upload failed: {self._error_message(data)}",
-                                    raw_response=data)
+            raise HttpProviderError(response.status, f"PixVerse image upload failed: {self._error_message(data)}", raw_response=data)
         data = self._checked(response.status, data)
         try:
             return int(data["Resp"]["img_id"])
         except (KeyError, TypeError, ValueError) as error:
-            raise HttpProviderError(502, "PixVerse upload response did not include Resp.img_id",
-                                    raw_response=data) from error
+            raise HttpProviderError(502, "PixVerse upload response did not include Resp.img_id", raw_response=data) from error
+
+    def _upload_media(self, fields: dict[str, Any], api_key: str | None) -> int:
+        """POST /media/upload (multipart `file` or `file_url`); returns Resp.media_id."""
+        body, content_type = encode_multipart_formdata(fields)
+        headers = {
+            "API-KEY": api_key or self._key_for_request(),
+            "Ai-trace-id": str(uuid4()),
+            "Content-Type": content_type,
+        }
+        self.resources.acquire()
+        self.resources.stats.begin_http()
+        try:
+            response = self.resources.pool.request("POST", f"{self.base_url}/media/upload", body=body, headers=headers, preload_content=True)
+            data = self._decode(response)
+        finally:
+            self.resources.stats.end_http()
+            self.resources.release()
+        if response.status >= 400:
+            raise HttpProviderError(response.status, f"PixVerse media upload failed: {self._error_message(data)}", raw_response=data)
+        data = self._checked(response.status, data)
+        try:
+            return int(data["Resp"]["media_id"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise HttpProviderError(502, "PixVerse media upload response did not include Resp.media_id", raw_response=data) from error
 
     @staticmethod
     def _checked(status_code: int, response: Any) -> Any:
@@ -431,8 +508,7 @@ class Pixverse(ProviderHttpClient):
             code = response.get("ErrCode")
             if code not in (None, 0, "0"):
                 message = response.get("ErrMsg") or "PixVerse request failed"
-                raise HttpProviderError(errcode_status(code), f"PixVerse ErrCode {code}: {message}",
-                                        raw_response=response)
+                raise HttpProviderError(errcode_status(code), f"PixVerse ErrCode {code}: {message}", raw_response=response)
         elif status_code < 400:
             raise HttpProviderError(502, "PixVerse returned a non-JSON response", raw_response=response)
         return response
@@ -448,8 +524,7 @@ class Pixverse(ProviderHttpClient):
         try:
             return str(response["Resp"]["video_id"])
         except (KeyError, TypeError) as error:
-            raise HttpProviderError(502, "PixVerse response did not include Resp.video_id",
-                                    raw_response=response) from error
+            raise HttpProviderError(502, "PixVerse response did not include Resp.video_id", raw_response=response) from error
 
     @staticmethod
     def _status(response: Any) -> str:

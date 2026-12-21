@@ -1,6 +1,7 @@
 # PixVerse API Notes
 
-Verified: 2026-09-07; C1, fusion, upload-by-URL and webhooks re-verified 2026-11-21
+Verified: 2026-09-07; C1, fusion, upload-by-URL and webhooks re-verified
+2026-11-21; V7 audio references and the media-upload endpoint added 2026-12-21
 
 Source: https://docs.platform.pixverse.ai/
 
@@ -34,6 +35,14 @@ The workflow is named in the model id; PixVerse receives the part before it
 | `c1/transition` (`c1/first-last-frame`) | `POST /video/transition/generate` | `first_frame_img`/`last_frame_img`, or `first_frame_url`/`last_frame_url` |
 | `c1/reference-to-video` (`c1/fusion`) | `POST /video/fusion/generate` | `image_references[]` of `{type: subject\|background, ref_name, img_id\|image_url}` (1-10); mention refs in the prompt as `@ref_name` |
 
+V7 fusion additionally takes `audio_references[]` of
+`{audio_media_id\|audio_url, ref_name}` (up to 5 clips, each 3-30 s, 30 s
+total, 15 MB per clip; audio alone is also a valid V7 request; earlier
+models reject the field). Durations/resolutions: V7 3-60 s at
+`480p/720p/1080p/2k`; earlier models per their capability rows. The adapter
+uploads `audio_url` values (remote URL or local file) to
+`POST /media/upload` and rewrites them to `audio_media_id`.
+
 C1 (capability map): duration 1-15 s, quality `360p`/`540p`/`720p`/`1080p`,
 aspect ratios `16:9 9:16 4:3 3:4 1:1 2:3 3:2 21:9` (fusion also `auto`; the img and
 transition bodies take no aspect ratio). Pricing is per generated second
@@ -46,6 +55,15 @@ must serve `image/jpeg|png|webp`, not `application/octet-stream`; < 20 MB,
 <= 10,000 px a side). Returns `Resp.img_id`. Ids only work on the account that
 made them, so the adapter uploads on the same key that then submits.
 `upload_image_url()` / `upload_image_file()` expose it directly.
+
+## Media upload (video and audio)
+
+`POST /media/upload`, multipart, either `file` (video/audio) or `file_url`.
+Returns `Resp.media_id`, used as `video_references[].video_media_id` /
+`audio_references[].audio_media_id`. V7 fusion limits: each clip 3-30 s;
+audio <= 15 MB per clip (mp3/wav/m4a/aac); video <= 50 MB per clip with a
+4:1 max side ratio (mp4/mov/webm). `upload_media_url()` /
+`upload_media_file()` expose it directly.
 
 ## Implementation mapping
 
@@ -69,6 +87,6 @@ PixVerse retries (2 s, 10 s, 30 s, 1 min, 5 min, 15 min, 1 h, 4 h). Check the bo
 ## Known gaps
 
 - No sub-account or billing tag is documented. Separate billing (for example free campaign videos) means a separate PixVerse account: its own API key and its own registered webhook (gateway pool `free_video`).
-- Video references (V6 omni only), video-to-video, cancellation and text-to-image are not supported.
+- Video references (V6 omni only), video-to-video, cancellation and text-to-image are not supported. V7 audio references ARE supported (`audio_references`, upload via `POST /media/upload`).
 - Not live-tested yet for `image-to-video`, `transition`, `reference-to-video` or webhooks (unit tests only, `test/test_pixverse_adapter.py`).
 - The capability docs do not state C1's maximum number of image references (10 is stated for V6 omni).
