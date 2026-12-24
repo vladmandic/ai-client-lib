@@ -65,6 +65,15 @@ audio <= 15 MB per clip (mp3/wav/m4a/aac); video <= 50 MB per clip with a
 4:1 max side ratio (mp4/mov/webm). `upload_media_url()` /
 `upload_media_file()` expose it directly.
 
+Fusion request audio limits (docs: reference-to-video-fusion, live-verified
+in production): each audio reference clip 3-30 s AND all audio references
+together <= 30 s total (video has an independent 30 s total). Sending two
+~19 s clips rejected every generation with `400017 "invalid param"` and no
+field detail; zero or one clip works. The socials app cuts both reference
+clips across the episode's full span, so its 30 s audio budget means
+episodes over 15 s fail with an actionable error (shorten episodes or run
+the video step without --ref-vocals/--ref-audio); it never truncates.
+
 ## Implementation mapping
 
 - `submit`: builds the body (uploading image URLs), drops any `webhook_id`, posts, and polls `GET /video/result/{video_id}`.
