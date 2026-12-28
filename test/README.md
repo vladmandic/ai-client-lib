@@ -10,7 +10,7 @@ This directory contains standalone smoke test scripts and session logs for each 
 - `test/test-fal-video.py`: Manual Fal video-generation CLI
 - `test/test-kie-video.py`: Manual KIE video-generation CLI
 - `test/test-pixverse-video.py`: Manual PixVerse video-generation CLI (`--image` for I2V, repeat `--reference-image`/`--ref` for image-based R2V; prompt references are named `@reference1`, `@reference2`, ...)
-- `test/test-vidlab-video.py`: Manual VidLab video-generation CLI
+- `test/test-vidlab-video.py`: Manual VidLab video-generation CLI (`--image` for I2V, repeat `--reference-image`/`--ref` for image-based R2V, `--ref-video`/`--ref-audio` for reference clips/sounds, `--end-image` for the last frame; prompt references are named `@Image 1`, `@Video 1`, `@Audio 1`, ...)
 - `test.byteplus`: Direct `BytePlus` provider CLI test runner
 - `test.pixverse`: Direct `Pixverse` provider CLI test runner
 - `test.luma`: Direct `Luma` provider CLI test runner

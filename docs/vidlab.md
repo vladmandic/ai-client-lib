@@ -12,11 +12,51 @@ Set `VIDLAB_API_KEY` or pass `api_key` when constructing a client. Requests use 
 | --- | --- |
 | `nano-banana-2` | `text-to-image` (`t2i`), `image-to-image` (`i2i`) |
 | `gpt-image-2` | `text-to-image` (`t2i`), `image-to-image` (`i2i`) |
+| `magi-2` | `text-to-video` (`t2v`), `image-to-video` (`i2v`), `reference-to-video` (`r2v`; no `image_mode` field - images are always references) |
 | `seedance-2.5-flash` | `text-to-video` (`t2v`), `image-to-video` (`i2v`) |
+| `seedance-2.6`, `seedance-2.6-flash` | `t2v`, `i2v`, `r2v` |
 | `wan-3.0` | `text-to-video` (`t2v`), `image-to-video` (`i2v`) |
+| `wan-4-preview`, `wan-4-prime` | `t2v`, `i2v`, `r2v` |
+| `muse-video-2`, `muse-video-2-enhanced` | `r2v` (reference-media generation) |
+| `pixverse-v7` | `t2v`, `i2v`, `r2v` |
 | `kling-4.0` | `text-to-video` (`t2v`), `image-to-video` (`i2v`) |
 
 Model-specific input options are passed through as keyword arguments. For example, video generation accepts `duration=5`; see the official model pages for each model's supported fields and constraints.
+
+## Reference media
+
+Every video model reads the same reference fields, so the adapter accepts them as keyword arguments on `submit`/`submit_async` and uploads/localises them exactly like `image`:
+
+- `videos=[...]` - reference clips (`@Video 1`..`@Video N` in the prompt); the `video` submit argument is the first clip.
+- `audios=[...]` - reference sounds (`@Audio 1`..`@Audio N`).
+- `end_image=...` - the closing frame, where the model takes one.
+- `image_mode="reference"|"first_frame"` - explicit; `"reference"` is sent automatically for `r2v` on models that accept the field. `"first_frame"` cannot be combined with extra images, videos or audios.
+
+```python
+response = client.submit(
+    model="magi-2",
+    workflow="r2v",
+    prompt="The dancer in @Image 1 moves like the dancer in @Video 1 to the beat of @Audio 1",
+    image="samples/char-dancer.jpg",
+    videos=["samples/clip-dance.mp4"],
+    audios=["samples/beat.mp3"],
+    duration=8,
+)
+```
+
+Per-model reference caps (checked client-side before submitting, see `cli.vidlab.MODEL_LIMITS`):
+
+| Model | images | videos | audios | `image_mode` |
+| --- | --- | --- | --- | --- |
+| `magi-2` | 10 | 5 | 5 | no |
+| `muse-video-2` | 20 | 5 | 5 | yes |
+| `muse-video-2-enhanced` | 10 | 5 | 5 | yes |
+| `pixverse-v7` | 30 | 5 | 5 | yes |
+| `seedance-2.6` | 30 | 10 | 10 | yes |
+| `seedance-2.6-flash` | 10 | 5 | 5 | yes |
+| `wan-4-prime`, `wan-4-preview` | 50 | 10 | 10 | yes |
+
+`kling-4.5-preview` is intentionally left out until its Omni Reference support ships (today: text-to-video plus a single first-frame `image`/`end_image`; the adapter's image list already covers that).
 
 ## Synchronous generation
 

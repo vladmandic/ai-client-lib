@@ -55,8 +55,23 @@ def main() -> None:
         dest="reference_images",
         action="append",
         default=[],
-        help="Reference image URL or local path; repeat for R2V (up to 20; cite as @Image 1, @Image 2 in the prompt)",
+        help="Reference image URL or local path; repeat for R2V (cite as @Image 1, @Image 2 in the prompt)",
     )
+    parser.add_argument(
+        "--ref-video",
+        dest="ref_videos",
+        action="append",
+        default=[],
+        help="Reference video clip URL or local path; repeat (cite as @Video 1 in the prompt)",
+    )
+    parser.add_argument(
+        "--ref-audio",
+        dest="ref_audios",
+        action="append",
+        default=[],
+        help="Reference audio clip URL or local path; repeat (cite as @Audio 1 in the prompt)",
+    )
+    parser.add_argument("--end-image", help="Last-frame image URL or local path (models that take end_image)")
     parser.add_argument("--duration", type=_positive_int, default=5, help="Duration in seconds (default: 5)")
     parser.add_argument(
         "--resolution",
@@ -68,8 +83,6 @@ def main() -> None:
 
     if args.image and args.reference_images:
         parser.error("--image and --reference-image cannot be used together")
-    if len(args.reference_images) > 20:
-        parser.error("VidLab reference-to-video accepts at most 20 reference images")
 
     if not os.environ.get("VIDLAB_API_KEY"):
         parser.error("VIDLAB_API_KEY environment variable not set")
@@ -96,10 +109,12 @@ def main() -> None:
     )
     client = Client(provider="vidlab")
     log.info(
-        'VidLab request: model="%s" workflow="%s" images=%d output="%s"',
+        'VidLab request: model="%s" workflow="%s" images=%d videos=%d audios=%d output="%s"',
         args.model,
         workflow,
         len(args.reference_images) + (1 if args.image else 0),
+        len(args.ref_videos),
+        len(args.ref_audios),
         output,
     )
     try:
@@ -115,6 +130,12 @@ def main() -> None:
             request["image"] = args.image
         elif args.reference_images:
             request["image"] = list(args.reference_images)
+        if args.ref_videos:
+            request["videos"] = list(args.ref_videos)
+        if args.ref_audios:
+            request["audios"] = list(args.ref_audios)
+        if args.end_image:
+            request["end_image"] = args.end_image
         response = submit_client(client, "VidLab", request)
         if response.status != "completed":
             report_failure(client, response, request)
