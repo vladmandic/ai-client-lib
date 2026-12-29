@@ -44,17 +44,19 @@ response = client.submit(
 )
 ```
 
-Per-model reference caps (checked client-side before submitting, see `cli.vidlab.MODEL_LIMITS`):
+Per-model input params (checked client-side before submitting, see `cli.vidlab.MODEL_LIMITS`; cross-checked against `GET /v1/models/{id}` 2026-12-29 — a mismatch raises `CapabilityError` instead of VidLab's `400 invalid_input`):
 
-| Model | images | videos | audios | `image_mode` |
-| --- | --- | --- | --- | --- |
-| `magi-2` | 10 | 5 | 5 | no |
-| `muse-video-2` | 20 | 5 | 5 | yes |
-| `muse-video-2-enhanced` | 10 | 5 | 5 | yes |
-| `pixverse-v7` | 30 | 5 | 5 | yes |
-| `seedance-2.6` | 30 | 10 | 10 | yes |
-| `seedance-2.6-flash` | 10 | 5 | 5 | yes |
-| `wan-4-prime`, `wan-4-preview` | 50 | 10 | 10 | yes |
+| Model | images | videos | audios | `image_mode` | `generate_audio` | `end_image` | resolution | duration |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `magi-2` | 10 | 5 | 5 | no | yes | no | 1080p | 4-30 s |
+| `muse-video-2` | 20 | 5 | 5 | yes | **no** (sound is always generated) | no | 720p | 4-30 s |
+| `muse-video-2-enhanced` | 10 | 5 | 5 | yes | **no** | no | 1080p | 4-30 s |
+| `pixverse-v7` | 30 | 5 | 5 | yes | yes | no | 480p/720p/1080p/2k | 3-60 s |
+| `seedance-2.6` | 30 | 10 | 10 | yes | yes | yes | 720p/1080p/4k | 4-30 s |
+| `seedance-2.6-flash` | 10 | 5 | 5 | yes | yes | yes | 720p/1080p | 4-30 s |
+| `wan-4-prime`, `wan-4-preview` | 50 | 10 | 10 | yes | yes | yes | 480p/720p/1080p | 2-45 s |
+
+`aspect_ratio` values per model follow the same table (`muse-video-2-enhanced` takes no 21:9; `pixverse-v7` additionally 3:2/2:3; `adaptive` everywhere except magi-2/muse). A `generate_audio` kwarg on a model that takes no such field is dropped with a log line (both muse models always generate sound); everything else refuses locally.
 
 `kling-4.5-preview` is intentionally left out until its Omni Reference support ships (today: text-to-video plus a single first-frame `image`/`end_image`; the adapter's image list already covers that).
 

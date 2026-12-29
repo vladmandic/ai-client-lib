@@ -18,8 +18,11 @@ uploaded through POST /uploads first; https URLs and base64 data URLs pass
 through unchanged. `video` (the submit argument) and the `videos` kwarg are
 both reference clips.
 
-MODEL_LIMITS records the reference caps of the models this app renders with;
-a field a model does not take is refused by VidLab with 400 invalid_input.
+MODEL_LIMITS records the input params of the models this app renders with
+(reference caps and the resolution/aspect_ratio/duration/generate_audio/
+end_image options each takes); every one of them is validated locally so a
+mismatch raises CapabilityError before the call instead of VidLab's
+400 invalid_input.
 """
 
 # Provider adapters intentionally keep parallel lifecycle methods.
@@ -27,6 +30,7 @@ a field a model does not take is refused by VidLab with 400 invalid_input.
 
 from __future__ import annotations
 
+import logging
 import mimetypes
 import os
 import time
@@ -48,30 +52,42 @@ from .core import (
     validate_workflow_inputs,
 )
 
+log = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True, slots=True)
 class ModelCaps:
-    """Reference-media caps of one VidLab model (model page, 2026-12-28)."""
+    """Input params of one VidLab model (GET /v1/models/{id}, 2026-12-29)."""
 
     max_images: int
     max_videos: int
     max_audios: int
     image_mode: bool  # the model accepts the input.image_mode field
+    resolutions: tuple[str, ...]
+    aspect_ratios: tuple[str, ...]
+    duration_min: int
+    duration_max: int
+    generate_audio: bool  # the model accepts the input.generate_audio field
+    end_image: bool  # the model accepts the input.end_image field
 
+
+_RATIO_6 = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+_RATIO_6_ADAPTIVE = (*_RATIO_6, "adaptive")
+_RATIO_5 = ("16:9", "9:16", "1:1", "4:3", "3:4")
 
 # Reference-capable video models this app renders with (docs.vidlab.ai model
-# pages). Models not listed keep the legacy behaviour: image lists pass
-# through and image_mode is sent for reference-to-video unless the model name
-# contains "magi" (which refuses the field).
+# pages, cross-checked against GET /v1/models/{id}). Models not listed keep
+# the legacy behaviour: image lists pass through and image_mode is sent for
+# reference-to-video unless the model name contains "magi" (which refuses it).
 MODEL_LIMITS: dict[str, ModelCaps] = {
-    "magi-2": ModelCaps(10, 5, 5, False),
-    "muse-video-2": ModelCaps(20, 5, 5, True),
-    "muse-video-2-enhanced": ModelCaps(10, 5, 5, True),
-    "pixverse-v7": ModelCaps(30, 5, 5, True),
-    "seedance-2.6": ModelCaps(30, 10, 10, True),
-    "seedance-2.6-flash": ModelCaps(10, 5, 5, True),
-    "wan-4-prime": ModelCaps(50, 10, 10, True),
-    "wan-4-preview": ModelCaps(50, 10, 10, True),
+    "magi-2": ModelCaps(10, 5, 5, False, ("1080p",), _RATIO_6, 4, 30, True, False),
+    "muse-video-2": ModelCaps(20, 5, 5, True, ("720p",), _RATIO_6, 4, 30, False, False),
+    "muse-video-2-enhanced": ModelCaps(10, 5, 5, True, ("1080p",), _RATIO_5, 4, 30, False, False),
+    "pixverse-v7": ModelCaps(30, 5, 5, True, ("480p", "720p", "1080p", "2k"), (*_RATIO_6_ADAPTIVE, "3:2", "2:3"), 3, 60, True, False),
+    "seedance-2.6": ModelCaps(30, 10, 10, True, ("720p", "1080p", "4k"), _RATIO_6_ADAPTIVE, 4, 30, True, True),
+    "seedance-2.6-flash": ModelCaps(10, 5, 5, True, ("720p", "1080p"), _RATIO_6_ADAPTIVE, 4, 30, True, True),
+    "wan-4-prime": ModelCaps(50, 10, 10, True, ("480p", "720p", "1080p"), _RATIO_6_ADAPTIVE, 2, 45, True, True),
+    "wan-4-preview": ModelCaps(50, 10, 10, True, ("480p", "720p", "1080p"), _RATIO_6_ADAPTIVE, 2, 45, True, True),
 }
 
 
@@ -302,24 +318,11 @@ class Vidlab(ProviderHttpClient):
             raise ValueError("prompt is required")
         input_data = dict(kwargs)
         input_data.pop("images", None)
-        if "max_cost_usd" in input_data:
-            max_cost = input_data.pop("max_cost_usd")
-        else:
-            max_cost = None
-        if "max_wait_s" in input_data:
-            max_wait = input_data.pop("max_wait_s")
-        else:
-            max_wait = None
+        # billing caps are body-level, not input fields; pop them first
+        max_cost, max_wait = self._pop_billing_caps(input_data)
         input_data["prompt"] = prompt
 
-        clip_refs: list[str | os.PathLike[str]] = []
-        if video is not None:
-            clip_refs.append(video)
-        extra_clips = input_data.pop("videos", None)
-        if extra_clips is not None:
-            if not isinstance(extra_clips, list):
-                raise ValueError("videos must be a list of https URLs, data URLs or local paths")
-            clip_refs.extend(extra_clips)
+        clip_refs: list[str | os.PathLike[str]] = self._reference_clips(video, input_data)
         audio_refs = input_data.pop("audios", None) or []
         if not isinstance(audio_refs, list):
             raise ValueError("audios must be a list of https URLs, data URLs or local paths")
@@ -328,25 +331,12 @@ class Vidlab(ProviderHttpClient):
         limits = MODEL_LIMITS.get(model.lower())
         if limits is not None:
             self._validate_reference_counts(model, limits, references, clip_refs, audio_refs)
+            self._validate_params(model, limits, input_data, end_image)
 
-        accepts_image_mode = limits.image_mode if limits is not None else "magi" not in model.lower()
-        mode = input_data.pop("image_mode", None)
-        if mode is not None:
-            mode = str(mode).lower()
-            if mode not in {"first_frame", "reference"}:
-                raise CapabilityError(f"image_mode must be 'first_frame' or 'reference' (got {mode!r})")
-            if not accepts_image_mode:
-                raise CapabilityError(f"VidLab model {model!r} does not accept image_mode")
-            if mode == "first_frame" and (len(references) > 1 or clip_refs or audio_refs):
-                raise CapabilityError("image_mode 'first_frame' cannot be combined with extra images, videos or audios")
-            input_data["image_mode"] = mode
-        elif selected_workflow == "reference-to-video" and accepts_image_mode:
-            input_data["image_mode"] = "reference"
+        self._apply_image_mode(input_data, model, selected_workflow, limits, references, clip_refs, audio_refs)
 
         if references:
-            input_data["images"] = [
-                self._prepare_file(reference, correlation_id, api_key) for reference in references
-            ]
+            input_data["images"] = [self._prepare_file(reference, correlation_id, api_key) for reference in references]
         if clip_refs:
             input_data["videos"] = [self._prepare_file(clip, correlation_id, api_key) for clip in clip_refs]
         if audio_refs:
@@ -359,6 +349,78 @@ class Vidlab(ProviderHttpClient):
         if max_wait is not None:
             body["max_wait_s"] = max_wait
         return body
+
+    @staticmethod
+    def _pop_billing_caps(input_data: dict[str, Any]) -> tuple[Any, Any]:
+        """Pop the body-level max_cost_usd / max_wait_s fields."""
+        max_cost = input_data.pop("max_cost_usd", None)
+        max_wait = input_data.pop("max_wait_s", None)
+        return max_cost, max_wait
+
+    @staticmethod
+    def _apply_image_mode(
+        input_data: dict[str, Any],
+        model: str,
+        selected_workflow: str,
+        limits: ModelCaps | None,
+        references: list[Any],
+        clip_refs: list[Any],
+        audio_refs: list[Any],
+    ) -> None:
+        """Validate an explicit image_mode, or set "reference" for r2v."""
+        accepts_image_mode = limits.image_mode if limits is not None else "magi" not in model.lower()
+        mode = input_data.pop("image_mode", None)
+        if mode is None:
+            if selected_workflow == "reference-to-video" and accepts_image_mode:
+                input_data["image_mode"] = "reference"
+            return
+        mode = str(mode).lower()
+        if mode not in {"first_frame", "reference"}:
+            raise CapabilityError(f"image_mode must be 'first_frame' or 'reference' (got {mode!r})")
+        if not accepts_image_mode:
+            raise CapabilityError(f"VidLab model {model!r} does not accept image_mode")
+        if mode == "first_frame" and (len(references) > 1 or clip_refs or audio_refs):
+            raise CapabilityError("image_mode 'first_frame' cannot be combined with extra images, videos or audios")
+        input_data["image_mode"] = mode
+
+    @staticmethod
+    def _reference_clips(video: str | os.PathLike[str] | None, input_data: dict[str, Any]) -> list[str | os.PathLike[str]]:
+        """Reference clips: the `video` submit argument first, then `videos`."""
+        clip_refs: list[str | os.PathLike[str]] = []
+        if video is not None:
+            clip_refs.append(video)
+        extra_clips = input_data.pop("videos", None)
+        if extra_clips is not None:
+            if not isinstance(extra_clips, list):
+                raise ValueError("videos must be a list of https URLs, data URLs or local paths")
+            clip_refs.extend(extra_clips)
+        return clip_refs
+
+    @staticmethod
+    def _validate_params(model: str, limits: ModelCaps, input_data: dict[str, Any], end_image: Any) -> None:
+        """Refuse the option/value combos VidLab would answer 400 invalid_input for."""
+        if end_image is not None and not limits.end_image:
+            raise CapabilityError(f"VidLab model {model!r} takes no end_image")
+        if "generate_audio" in input_data:
+            if not limits.generate_audio:
+                # the model always generates sound anyway (both muse models),
+                # so dropping the field preserves the call's outcome
+                log.info("model %s takes no generate_audio; dropping it", model)
+                del input_data["generate_audio"]
+            elif not isinstance(input_data["generate_audio"], bool):
+                raise CapabilityError(f"VidLab model {model!r} generate_audio must be true or false (got {input_data['generate_audio']!r})")
+        resolution = input_data.get("resolution")
+        if resolution is not None and str(resolution).lower() not in limits.resolutions:
+            raise CapabilityError(f"VidLab model {model!r} resolution must be one of {', '.join(limits.resolutions)} (got {resolution!r})")
+        aspect_ratio = input_data.get("aspect_ratio")
+        if aspect_ratio is not None and str(aspect_ratio) not in limits.aspect_ratios:
+            raise CapabilityError(f"VidLab model {model!r} aspect_ratio must be one of {', '.join(limits.aspect_ratios)} (got {aspect_ratio!r})")
+        duration = input_data.get("duration")
+        if duration is not None:
+            if not isinstance(duration, int | float) or isinstance(duration, bool):
+                raise CapabilityError(f"VidLab model {model!r} duration must be a number of seconds (got {duration!r})")
+            if not limits.duration_min <= int(duration) <= limits.duration_max:
+                raise CapabilityError(f"VidLab model {model!r} duration must be between {limits.duration_min} and {limits.duration_max} seconds (got {duration})")
 
     @staticmethod
     def _validate_reference_counts(

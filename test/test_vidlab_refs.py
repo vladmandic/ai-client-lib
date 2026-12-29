@@ -155,3 +155,69 @@ def test_videos_kwarg_must_be_a_list() -> None:
         assert "list" in str(exc)
     else:
         raise AssertionError("expected ValueError for a non-list videos kwarg")
+
+
+def test_generate_audio_dropped_on_models_that_refuse_it() -> None:
+    body = _payload(_client(), model="muse-video-2", image=IMAGE, generate_audio=False, workflow="r2v")
+    assert "generate_audio" not in body["input"]
+    body = _payload(_client(), model="muse-video-2-enhanced", image=IMAGE, generate_audio=True, workflow="r2v")
+    assert "generate_audio" not in body["input"]
+
+
+def test_generate_audio_passes_through_on_models_that_take_it() -> None:
+    body = _payload(_client(), model="magi-2", image=IMAGE, generate_audio=False, workflow="r2v")
+    assert body["input"]["generate_audio"] is False
+
+
+def test_generate_audio_must_be_boolean() -> None:
+    try:
+        _payload(_client(), model="magi-2", image=IMAGE, generate_audio="yes", workflow="r2v")
+    except CapabilityError as exc:
+        assert "true or false" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for a non-boolean generate_audio")
+
+
+def test_end_image_rejected_on_models_that_take_none() -> None:
+    for model in ("magi-2", "muse-video-2", "pixverse-v7"):
+        try:
+            _payload(_client(), model=model, image=IMAGE, end_image=CLIP, workflow="r2v")
+        except CapabilityError as exc:
+            assert "end_image" in str(exc)
+        else:
+            raise AssertionError(f"expected CapabilityError for end_image on {model}")
+
+
+def test_resolution_validated_per_model() -> None:
+    try:
+        _payload(_client(), model="muse-video-2", image=IMAGE, resolution="1080p", workflow="r2v")
+    except CapabilityError as exc:
+        assert "720p" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for 1080p on muse-video-2")
+    body = _payload(_client(), model="magi-2", image=IMAGE, resolution="1080P", workflow="r2v")
+    assert body["input"]["resolution"] == "1080P"  # case-insensitive check, value untouched
+
+
+def test_aspect_ratio_validated_per_model() -> None:
+    try:
+        _payload(_client(), model="muse-video-2-enhanced", image=IMAGE, aspect_ratio="21:9", workflow="r2v")
+    except CapabilityError as exc:
+        assert "aspect_ratio" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for 21:9 on muse-video-2-enhanced")
+
+
+def test_duration_validated_per_model() -> None:
+    try:
+        _payload(_client(), model="seedance-2.6-flash", image=IMAGE, duration=45, workflow="r2v")
+    except CapabilityError as exc:
+        assert "between 4 and 30" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for duration 45 on seedance-2.6-flash")
+    try:
+        _payload(_client(), model="magi-2", image=IMAGE, duration="five", workflow="r2v")
+    except CapabilityError as exc:
+        assert "number" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for a non-numeric duration")
