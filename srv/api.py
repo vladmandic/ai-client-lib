@@ -68,9 +68,8 @@ def mount(server: HTTPServer, prefix: str = ''):
         log.debug(f'GET(endpoint={prefix}/samples/ filename={filename})')
         safe = "".join(c for c in filename if c.isalnum() or c in (' ', '.', '_', '-')).strip()
         safe = os.path.join('samples', safe)
-        print('HERE', safe)
         if not os.path.exists(safe) or not os.path.isfile(safe):
-            return HTTPException(status_code=404, detail="File not found")
+            raise HTTPException(status_code=404, detail="File not found")
         return FileResponse(safe)
 
     @app.post(
@@ -92,9 +91,18 @@ def mount(server: HTTPServer, prefix: str = ''):
         _headers = json.dumps(headers, indent=2) if isinstance(headers, (dict, list)) else headers
         _payload = json.dumps(payload, indent=2) if isinstance(payload, (dict, list)) else payload
 
-        # kie signature
-        _data = payload.get('data', {})
-        _result_json = json.loads(_data.get('resultJson', '{}'))
+        # kie signature: nested shapes vary by provider; an odd webhook body must not 500
+        _data = payload.get('data')
+        _result_json = {}
+        if isinstance(_data, dict):
+            _raw_result = _data.get('resultJson')
+            if isinstance(_raw_result, str) and _raw_result:
+                try:
+                    _parsed_result = json.loads(_raw_result)
+                except json.JSONDecodeError:
+                    _parsed_result = {}
+                if isinstance(_parsed_result, dict):
+                    _result_json = _parsed_result
         _urls = _result_json.get('resultUrls', [])
 
         log.info(f"Webhook(headers={_headers})")

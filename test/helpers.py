@@ -175,7 +175,8 @@ def report_failure(client: Any, response: Any, request: dict[str, Any] | None = 
         params = fresh.task_params if isinstance(fresh.task_params, str) else json.dumps(fresh.task_params, ensure_ascii=False)
         log.error("Provider-echoed params: %s", _truncate(params, 4000))
     raw = fresh.raw_response if isinstance(fresh.raw_response, dict) else {}
-    data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+    raw_data = raw.get("data")
+    data = raw_data if isinstance(raw_data, dict) else {}
     for key in FAILURE_DATA_KEYS:
         if key in data:
             log.error("  %s: %s", key, data[key])

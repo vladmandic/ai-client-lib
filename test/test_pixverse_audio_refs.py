@@ -43,6 +43,7 @@ def test_audio_url_is_uploaded_to_media_id(monkeypatch) -> None:
     calls: list[str] = []
 
     def fake_upload_media_url(url: str, api_key: str | None = None, correlation_id=None) -> int:
+        del api_key, correlation_id  # unused: the fake mirrors the adapter signature
         calls.append(url)
         return 99
 
@@ -68,6 +69,7 @@ def test_audio_local_path_uses_file_upload(monkeypatch, tmp_path) -> None:
     calls: list[str] = []
 
     def fake_upload_media_file(path, api_key=None, correlation_id=None) -> int:
+        del api_key, correlation_id  # unused: the fake mirrors the adapter signature
         calls.append(path)
         return 77
 

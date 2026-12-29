@@ -123,38 +123,42 @@ class Vidlab(ProviderHttpClient):
         **kwargs: Any,
     ) -> Response:
         record = self.resources.stats.start("submit")
-        api_key = self._key_for_request()
-        body = self._payload(
-            model,
-            prompt,
-            image,
-            video,
-            workflow,
-            kwargs,
-            record.correlation_id,
-            api_key,
-        )
-        key = idempotency_key or str(uuid4())
-        _, response = self._request(
-            "POST",
-            "/generations",
-            record.correlation_id,
-            operation="submit",
-            body=body,
-            api_key=api_key,
-            headers=headers,
-            idempotency_key=key,
-        )
-        generation_id = self._generation_id(response)
-        status = self._status(response)
-        self.resources.stats.update(record.correlation_id, request_id=generation_id, status=status)
-        return self._poll(
-            generation_id,
-            record.correlation_id,
-            api_key,
-            raw_request=body,
-            headers=headers,
-        )
+        try:
+            api_key = self._key_for_request()
+            body = self._payload(
+                model,
+                prompt,
+                image,
+                video,
+                workflow,
+                kwargs,
+                record.correlation_id,
+                api_key,
+            )
+            key = idempotency_key or str(uuid4())
+            _, response = self._request(
+                "POST",
+                "/generations",
+                record.correlation_id,
+                operation="submit",
+                body=body,
+                api_key=api_key,
+                headers=headers,
+                idempotency_key=key,
+            )
+            generation_id = self._generation_id(response)
+            status = self._status(response)
+            self.resources.stats.update(record.correlation_id, request_id=generation_id, status=status)
+            return self._poll(
+                generation_id,
+                record.correlation_id,
+                api_key,
+                raw_request=body,
+                headers=headers,
+            )
+        except Exception as exc:  # pylint: disable=broad-exception-caught  # the record must not stay open
+            self.resources.stats.update(record.correlation_id, status="failed", error=str(exc) or type(exc).__name__, finish=True)
+            raise
 
     def submit_async(
         self,
@@ -172,38 +176,42 @@ class Vidlab(ProviderHttpClient):
         if not webhook:
             raise ValueError("webhook is required")
         record = self.resources.stats.start("submit_async")
-        api_key = self._key_for_request()
-        body = self._payload(
-            model,
-            prompt,
-            image,
-            video,
-            workflow,
-            kwargs,
-            record.correlation_id,
-            api_key,
-        )
-        body["webhook_url"] = webhook
-        key = idempotency_key or str(uuid4())
-        _, response = self._request(
-            "POST",
-            "/generations",
-            record.correlation_id,
-            operation="submit_async",
-            body=body,
-            api_key=api_key,
-            headers=headers,
-            idempotency_key=key,
-        )
-        generation_id = self._generation_id(response)
-        status = self._status(response)
-        self.resources.stats.update(
-            record.correlation_id,
-            request_id=generation_id,
-            status=status,
-            finish=status in {"completed", "failed"},
-        )
-        return self._normalize(response, record.correlation_id, status, generation_id, body)
+        try:
+            api_key = self._key_for_request()
+            body = self._payload(
+                model,
+                prompt,
+                image,
+                video,
+                workflow,
+                kwargs,
+                record.correlation_id,
+                api_key,
+            )
+            body["webhook_url"] = webhook
+            key = idempotency_key or str(uuid4())
+            _, response = self._request(
+                "POST",
+                "/generations",
+                record.correlation_id,
+                operation="submit_async",
+                body=body,
+                api_key=api_key,
+                headers=headers,
+                idempotency_key=key,
+            )
+            generation_id = self._generation_id(response)
+            status = self._status(response)
+            self.resources.stats.update(
+                record.correlation_id,
+                request_id=generation_id,
+                status=status,
+                finish=status in {"completed", "failed"},
+            )
+            return self._normalize(response, record.correlation_id, status, generation_id, body)
+        except Exception as exc:  # pylint: disable=broad-exception-caught  # the record must not stay open
+            self.resources.stats.update(record.correlation_id, status="failed", error=str(exc) or type(exc).__name__, finish=True)
+            raise
 
     def status(self, request_id: str, *, wait: int = 0) -> Response:
         if not 0 <= wait <= 60:
@@ -238,7 +246,7 @@ class Vidlab(ProviderHttpClient):
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self.resources.stats.update(correlation_id, error="polling timeout")
+                self.resources.stats.update(correlation_id, status="failed", error="polling timeout", finish=True)
                 raise TimeoutError(f"VidLab generation {request_id} polling timed out")
             wait = min(60, int(remaining))
             response = self._get_generation(request_id, correlation_id, wait, api_key, headers)
@@ -312,6 +320,11 @@ class Vidlab(ProviderHttpClient):
         api_key: str,
     ) -> dict[str, Any]:
         references = image if isinstance(image, list) else [image] if image is not None else []
+        # `images` kwarg feeds the same reference pipeline as `videos`/`audios` (merge, never drop)
+        if kwargs.get("images") is not None:
+            if not isinstance(kwargs["images"], list):
+                raise ValueError("images must be a list of https URLs, data URLs or local paths")
+            references = [*references, *kwargs["images"]]
         # `video` is a reference clip on the reference-capable models, not a
         # video-to-video source: validate against the image inputs alone.
         selected_workflow = validate_workflow_inputs(model, references[0] if references else None, None, workflow)
@@ -432,7 +445,7 @@ class Vidlab(ProviderHttpClient):
         if duration is not None:
             if not isinstance(duration, int | float) or isinstance(duration, bool):
                 raise CapabilityError(f"VidLab model {model!r} duration must be a number of seconds (got {duration!r})")
-            if not limits.duration_min <= int(duration) <= limits.duration_max:
+            if not limits.duration_min <= duration <= limits.duration_max:
                 raise CapabilityError(f"VidLab model {model!r} duration must be between {limits.duration_min} and {limits.duration_max} seconds (got {duration})")
 
     @staticmethod
@@ -521,7 +534,7 @@ class Vidlab(ProviderHttpClient):
             "running": "processing",
             "succeeded": "completed",
             "failed": "failed",
-        }.get(value, "failed")
+        }.get(value, "processing")
 
     @classmethod
     def _normalize(

@@ -180,30 +180,34 @@ class Kie(ProviderHttpClient):
         **kwargs: Any,
     ) -> Response:
         record = self.resources.stats.start("submit")
-        api_key = self._key_for_request()
-        prepared_image, prepared_video = self._prepare_media(image, video, record.correlation_id, api_key)
-        prepared_audios = self._prepare_audios(kwargs.pop("audios", None), record.correlation_id, api_key)
-        self._normalize_resolution(model, kwargs)
-        body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs, prepared_audios)
-        response = self._request("POST", "/api/v1/jobs/createTask", record.correlation_id, body, api_key, operation="submit")
-        task_id = self._task_id(response)
-        if task_id is None:
-            error_msg = self._extract_error(response)
-            self.resources.stats.update(
-                record.correlation_id,
-                status="failed",
-                error=error_msg,
-                finish=True,
-            )
-            return self._normalize(
-                response,
-                record.correlation_id,
-                "failed",
-                "",
-                raw_request=body,
-            )
-        self.resources.stats.update(record.correlation_id, request_id=task_id, status="queued")
-        return self._poll(task_id, record.correlation_id, api_key, raw_request=body)
+        try:
+            api_key = self._key_for_request()
+            prepared_image, prepared_video = self._prepare_media(image, video, record.correlation_id, api_key)
+            prepared_audios = self._prepare_audios(kwargs.pop("audios", None), record.correlation_id, api_key)
+            self._normalize_resolution(model, kwargs)
+            body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs, prepared_audios)
+            response = self._request("POST", "/api/v1/jobs/createTask", record.correlation_id, body, api_key, operation="submit")
+            task_id = self._task_id(response)
+            if task_id is None:
+                error_msg = self._extract_error(response)
+                self.resources.stats.update(
+                    record.correlation_id,
+                    status="failed",
+                    error=error_msg,
+                    finish=True,
+                )
+                return self._normalize(
+                    response,
+                    record.correlation_id,
+                    "failed",
+                    "",
+                    raw_request=body,
+                )
+            self.resources.stats.update(record.correlation_id, request_id=task_id, status="queued")
+            return self._poll(task_id, record.correlation_id, api_key, raw_request=body)
+        except Exception as exc:  # pylint: disable=broad-exception-caught  # the record must not stay open
+            self.resources.stats.update(record.correlation_id, status="failed", error=str(exc) or type(exc).__name__, finish=True)
+            raise
 
     def submit_async(
         self,
@@ -216,37 +220,41 @@ class Kie(ProviderHttpClient):
         **kwargs: Any,
     ) -> Response:
         record = self.resources.stats.start("submit_async")
-        api_key = self._key_for_request()
-        prepared_image, prepared_video = self._prepare_media(image, video, record.correlation_id, api_key)
-        prepared_audios = self._prepare_audios(kwargs.pop("audios", None), record.correlation_id, api_key)
-        self._normalize_resolution(model, kwargs)
-        body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs, prepared_audios)
-        body["callBackUrl"] = webhook
-        response = self._request("POST", "/api/v1/jobs/createTask", record.correlation_id, body, api_key, operation="submit_async")
-        task_id = self._task_id(response)
-        if task_id is None:
-            error_msg = self._extract_error(response)
-            self.resources.stats.update(
-                record.correlation_id,
-                status="failed",
-                error=error_msg,
-                finish=True,
-            )
+        try:
+            api_key = self._key_for_request()
+            prepared_image, prepared_video = self._prepare_media(image, video, record.correlation_id, api_key)
+            prepared_audios = self._prepare_audios(kwargs.pop("audios", None), record.correlation_id, api_key)
+            self._normalize_resolution(model, kwargs)
+            body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs, prepared_audios)
+            body["callBackUrl"] = webhook
+            response = self._request("POST", "/api/v1/jobs/createTask", record.correlation_id, body, api_key, operation="submit_async")
+            task_id = self._task_id(response)
+            if task_id is None:
+                error_msg = self._extract_error(response)
+                self.resources.stats.update(
+                    record.correlation_id,
+                    status="failed",
+                    error=error_msg,
+                    finish=True,
+                )
+                return self._normalize(
+                    response,
+                    record.correlation_id,
+                    "failed",
+                    "",
+                    raw_request=body,
+                )
+            self.resources.stats.update(record.correlation_id, request_id=task_id, status="queued")
             return self._normalize(
                 response,
                 record.correlation_id,
-                "failed",
-                "",
+                "queued",
+                task_id,
                 raw_request=body,
             )
-        self.resources.stats.update(record.correlation_id, request_id=task_id, status="queued")
-        return self._normalize(
-            response,
-            record.correlation_id,
-            "queued",
-            task_id,
-            raw_request=body,
-        )
+        except Exception as exc:  # pylint: disable=broad-exception-caught  # the record must not stay open
+            self.resources.stats.update(record.correlation_id, status="failed", error=str(exc) or type(exc).__name__, finish=True)
+            raise
 
     def status(self, request_id: str) -> Response:
         record = self.resources.stats.find_by_request_id(request_id)
@@ -300,7 +308,7 @@ class Kie(ProviderHttpClient):
                     raw_request=raw_request,
                 )
             time.sleep(self.config.poll_interval)
-        self.resources.stats.update(correlation_id, error="polling timeout")
+        self.resources.stats.update(correlation_id, status="failed", error="polling timeout", finish=True)
         raise TimeoutError(f"KIE task {task_id} polling timed out")
 
     def _request(

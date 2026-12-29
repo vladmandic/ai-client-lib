@@ -79,6 +79,7 @@ def infer_workflow(
         "text-to-video",
         "image-to-video",
         "video-to-video",
+        "reference-to-video",
     ):
         if detected_workflow in normalized:
             return detected_workflow
@@ -297,8 +298,8 @@ class Response:
                         data = _fetch_media_bytes(pool, url)
                         if data is not None:
                             items.append(data)
-                    except Exception:  # pylint: disable=broad-exception-caught
-                        pass
+                    except Exception as exc:  # pylint: disable=broad-exception-caught
+                        log.warning("media fetch failed url=%s: %s", url, exc)
             finally:
                 pool.clear()
         self._cached_bytes = BytesList(items)
@@ -315,8 +316,8 @@ class Response:
                 img = Image.open(io.BytesIO(raw_bytes))
                 img.load()
                 image_items.append(img)
-            except Exception:  # pylint: disable=broad-exception-caught
-                pass
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                log.warning("image decode failed: %s", exc)
         self._cached_images = ImagesList(image_items)
         return self._cached_images
 
@@ -390,7 +391,8 @@ class ProviderStats:
                 record.http_status = http_status
             if error is not None:
                 record.error = error
-            if finish or record.status in TERMINAL_STATUSES:
+            # first terminal observation wins: later status polls must not re-stamp the latency
+            if (finish or record.status in TERMINAL_STATUSES) and record.ended_at is None:
                 record.finish()
 
     def record_attempt(self, correlation_id: str, status_code: int | None = None) -> None:

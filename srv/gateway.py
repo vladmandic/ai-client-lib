@@ -79,6 +79,13 @@ if not log.handlers and not logging.getLogger().handlers:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(levelname)s %(name)s %(message)s")
 log.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
+
+def _json_safe(value: Any) -> Any:
+    """json.dumps cannot serialize bytes; non-JSON provider bodies arrive as raw bytes."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value
+
 # Adding a provider is an entry here plus its `{PROVIDER}_KEYS` secret in
 # deploy/deploy_gateway.sh — the adapters already share one interface.
 PROVIDERS: dict[str, type] = {"fal": Fal, "kie": Kie, "pixverse": Pixverse, "vidlab": Vidlab}
@@ -229,7 +236,7 @@ def serialize(pool: KeyPool, model: str, key: str, response: Response) -> dict[s
     }
     # result already is the raw response once completed; don't send it twice.
     if response.status != "completed":
-        body["raw_response"] = response.raw_response
+        body["raw_response"] = _json_safe(response.raw_response)
     return body
 
 
@@ -334,7 +341,7 @@ def _provider_http_error(_, error: HttpProviderError):
     code = error.status_code if 400 <= error.status_code < 600 else 502
     return JSONResponse(
         status_code=code,
-        content={"error": str(error), "provider_status": error.status_code, "provider_response": error.raw_response},
+        content={"error": str(error), "provider_status": error.status_code, "provider_response": _json_safe(error.raw_response)},
     )
 
 
@@ -422,7 +429,7 @@ def status(body: FollowUpBody) -> dict[str, Any]:
             "result": None,
             "error": str(error),
             "provider_status": error.status_code,
-            "raw_response": error.raw_response,
+            "raw_response": _json_safe(error.raw_response),
             "media_urls": [],
             "key_ref": body.key_ref,
         }

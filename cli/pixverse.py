@@ -287,6 +287,7 @@ class Pixverse(ProviderHttpClient):
         For V7 fusion reference inputs: each clip 3-30 s, audio up to 15 MB
         per file (mp3/wav/m4a/aac), video up to 50 MB (mp4/mov/webm).
         """
+        del correlation_id  # uploads are not tracked as generation records
         path = os.fspath(path)
         with open(path, "rb") as media_file:
             data = media_file.read()
@@ -300,7 +301,7 @@ class Pixverse(ProviderHttpClient):
         the same per-clip limits as `upload_media_file`.
         """
         del correlation_id  # uploads are not tracked as generation records
-        return self._upload_media({"file_url": str(url)}, api_key)
+        return self._upload_media({"file_url": url}, api_key)
 
     # ── request building ─────────────────────────────────────────────────────
 
@@ -335,9 +336,6 @@ class Pixverse(ProviderHttpClient):
         if prompt is not None:
             body["prompt"] = prompt
 
-        def img_id(url: Any) -> int:
-            return self.upload_image_url(str(url), api_key, correlation_id)
-
         if workflow == "text-to-video":
             body.setdefault("aspect_ratio", "16:9")
             body.setdefault("duration", 5)
@@ -356,7 +354,7 @@ class Pixverse(ProviderHttpClient):
                 if id_key not in body:
                     if url is None:
                         raise CapabilityError(f"PixVerse transition requires {id_key} or {url_key}")
-                    body[id_key] = img_id(url)
+                    body[id_key] = self.upload_image_url(str(url), api_key, correlation_id)
         else:  # reference-to-video (fusion)
             refs = body.get("image_references")
             if not isinstance(refs, list) or not refs:
@@ -420,7 +418,7 @@ class Pixverse(ProviderHttpClient):
                 self.resources.stats.update(correlation_id, status=status, finish=True)
                 return self._normalize(response, correlation_id, status, request_id, raw_request=raw_request)
             time.sleep(self.config.poll_interval)
-        self.resources.stats.update(correlation_id, error="polling timeout")
+        self.resources.stats.update(correlation_id, status="failed", error="polling timeout", finish=True)
         raise TimeoutError(f"PixVerse video {request_id} polling timed out")
 
     def _request(

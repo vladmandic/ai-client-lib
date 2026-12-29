@@ -125,7 +125,7 @@ class Runware(ProviderHttpClient):
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self.resources.stats.update(correlation_id, error="polling timeout")
+                self.resources.stats.update(correlation_id, status="failed", error="polling timeout", finish=True)
                 raise TimeoutError(f"Runware task {request_id} polling timed out")
             response = self._get_response(request_id, correlation_id, api_key)
             status = self._status(response)

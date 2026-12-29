@@ -31,18 +31,16 @@ def _create_unverified_https_context(
 
 
 class HTTPD:
-    uv: list[uvicorn.Server] = []
     app: FastAPI
 
     def __init__(self, title: str = '', http: int = 8080, https: int = 0, monitor: int = 60, prefix: str = '/api'):
+        self.uv: list[uvicorn.Server] = []
         self.http = http
         self.https = https
         self.title = title
         self.monitor = monitor
         self.prefix = prefix
         self.time = time.time()
-        # auth is enforced per-route via the require_auth dependency (see app/auth.py),
-        # mirroring the Bearer/Firebase + service-account pattern used by the other services
 
         self.start_fastapi()
         self.start_swagger()
@@ -69,7 +67,8 @@ class HTTPD:
             host = "0.0.0.0",
             port = port,
             log_level = logging.WARNING,
-            reload = True,
+            # reload stays off: uvicorn's reloader lives in uvicorn.run(), not in
+            # Server.run(), so the flag is inert for these threaded servers
         )
         if secure:
             config.ssl_keyfile = 'cert/key.pem'

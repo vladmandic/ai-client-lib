@@ -245,7 +245,7 @@ class Fal(ProviderHttpClient):
                     raw_request=raw_request,
                 )
             time.sleep(self.config.poll_interval)
-        self.resources.stats.update(correlation_id, error="polling timeout")
+        self.resources.stats.update(correlation_id, status="failed", error="polling timeout", finish=True)
         raise TimeoutError(f"fal request {request_id} polling timed out")
 
     def _queue_submit(

@@ -114,7 +114,7 @@ class Luma(ProviderHttpClient):
                     raw_request=raw_request,
                 )
             time.sleep(self.config.poll_interval)
-        self.resources.stats.update(correlation_id, error="polling timeout")
+        self.resources.stats.update(correlation_id, status="failed", error="polling timeout", finish=True)
         raise TimeoutError(f"Luma generation {request_id} polling timed out")
 
     def _request(

@@ -318,7 +318,7 @@ class BytePlus(ProviderHttpClient):
             if response.status in {"completed", "failed", "cancelled"}:
                 return response
             time.sleep(self.config.poll_interval)
-        self.resources.stats.update(correlation_id, error="polling timeout")
+        self.resources.stats.update(correlation_id, status="failed", error="polling timeout", finish=True)
         raise TimeoutError(f"BytePlus task {request_id} polling timed out")
 
     def _request(
