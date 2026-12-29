@@ -43,7 +43,7 @@ def test_magi2_omits_image_mode_for_r2v() -> None:
 
 
 def test_unknown_model_keeps_legacy_image_mode_heuristic() -> None:
-    body = _payload(_client(), model="kling-4.0", image=IMAGE, workflow="r2v")
+    body = _payload(_client(), model="vidlab-video-2", image=IMAGE, workflow="r2v")
     assert body["input"]["image_mode"] == "reference"
 
 
@@ -179,7 +179,7 @@ def test_generate_audio_must_be_boolean() -> None:
 
 
 def test_end_image_rejected_on_models_that_take_none() -> None:
-    for model in ("magi-2", "muse-video-2", "pixverse-v7"):
+    for model in ("magi-2", "muse-video-2", "pixverse-v7", "kling-4.0"):
         try:
             _payload(_client(), model=model, image=IMAGE, end_image=CLIP, workflow="r2v")
         except CapabilityError as exc:
@@ -221,3 +221,57 @@ def test_duration_validated_per_model() -> None:
         assert "number" in str(exc)
     else:
         raise AssertionError("expected CapabilityError for a non-numeric duration")
+
+
+def test_kling40_params_validated_per_its_schema() -> None:
+    # resolution: 720p/1080p only
+    body = _payload(_client(), model="kling-4.0", image=IMAGE, resolution="1080p", workflow="r2v")
+    assert body["input"]["resolution"] == "1080p"
+    try:
+        _payload(_client(), model="kling-4.0", image=IMAGE, resolution="480p", workflow="r2v")
+    except CapabilityError as exc:
+        assert "720p" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for 480p on kling-4.0")
+    # aspect_ratio: 16:9/9:16/1:1 only
+    try:
+        _payload(_client(), model="kling-4.0", image=IMAGE, aspect_ratio="4:3", workflow="r2v")
+    except CapabilityError as exc:
+        assert "aspect_ratio" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for 4:3 on kling-4.0")
+    # duration: 3-30; the 3 s floor is below every other reference model's
+    try:
+        _payload(_client(), model="kling-4.0", image=IMAGE, duration=2, workflow="r2v")
+    except CapabilityError as exc:
+        assert "between 3 and 30" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for duration 2 on kling-4.0")
+
+
+def test_kling40_drops_audio_references() -> None:
+    # no audio-reference fields: dropping preserves the call (the song is
+    # re-muxed downstream); the payload must carry no audios at all
+    body = _payload(_client(), model="kling-4.0", image=IMAGE, audios=[SOUND, SOUND], workflow="r2v")
+    assert "audios" not in body["input"]
+    assert body["input"]["images"] == [IMAGE]
+
+
+def test_kling40_single_clip_uses_video_field_not_array() -> None:
+    # the model's wire schema takes the singular `video` field, no `videos`
+    body = _payload(_client(), model="kling-4.0", image=IMAGE, video=CLIP, workflow="r2v")
+    assert body["input"]["video"] == CLIP
+    assert "videos" not in body["input"]
+    try:
+        _payload(_client(), model="kling-4.0", image=IMAGE, videos=[CLIP, CLIP], workflow="r2v")
+    except CapabilityError as exc:
+        assert "at most 1 reference videos" in str(exc)
+    else:
+        raise AssertionError("expected CapabilityError for 2 clips on kling-4.0")
+
+
+def test_generate_audio_dropped_on_kling40() -> None:
+    # story seasons request generate_audio; kling always generates native
+    # audio and takes no such field, so the adapter drops it
+    body = _payload(_client(), model="kling-4.0", image=IMAGE, generate_audio=True, workflow="r2v")
+    assert "generate_audio" not in body["input"]

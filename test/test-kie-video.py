@@ -57,6 +57,13 @@ def main() -> None:
         default=[],
         help="Reference image URL or local path; repeat for R2V (up to 20; cite as @Image1, @Image2 in the prompt)",
     )
+    parser.add_argument(
+        "--ref-audio",
+        dest="ref_audios",
+        action="append",
+        default=[],
+        help="Reference audio URL or local path; repeat for R2V (placed per model: reference_audio_urls / reference_audios / audio_references / voices - cite named ones as @Audio1, @Voice1 in the prompt)",
+    )
     parser.add_argument("--duration", type=_positive_int, default=5, help="Duration in seconds (default: 5)")
     parser.add_argument("--resolution", default="720p", help="Video resolution (default: 720p)")
     parser.add_argument("--ar", default="16:9", help="Aspect ratio (default: 16:9)")
@@ -66,11 +73,13 @@ def main() -> None:
         parser.error("--image and --reference-image cannot be used together")
     if len(args.reference_images) > 20:
         parser.error("KIE reference-to-video accepts at most 20 reference images")
+    if args.ref_audios and not (args.image or args.reference_images):
+        parser.error("--ref-audio requires --image or --reference-image (reference-to-video workflow)")
 
     if not os.environ.get("KIE_API_KEY"):
         parser.error("KIE_API_KEY environment variable not set")
 
-    if args.reference_images:
+    if args.reference_images or args.ref_audios:
         workflow = "r2v"
     elif args.image:
         workflow = "i2v"
@@ -111,6 +120,8 @@ def main() -> None:
             request["image"] = args.image
         elif args.reference_images:
             request["image"] = list(args.reference_images)
+        if args.ref_audios:
+            request["audios"] = list(args.ref_audios)
         response = submit_client(client, "KIE", request)
         if response.status != "completed":
             report_failure(client, response, request)

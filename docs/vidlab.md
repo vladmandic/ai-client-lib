@@ -19,7 +19,7 @@ Set `VIDLAB_API_KEY` or pass `api_key` when constructing a client. Requests use 
 | `wan-4-preview`, `wan-4-prime` | `t2v`, `i2v`, `r2v` |
 | `muse-video-2`, `muse-video-2-enhanced` | `r2v` (reference-media generation) |
 | `pixverse-v7` | `t2v`, `i2v`, `r2v` |
-| `kling-4.0` | `text-to-video` (`t2v`), `image-to-video` (`i2v`) |
+| `kling-4.0` | `t2v`, `i2v`, `r2v` (image references + a single reference clip; no audio references) |
 
 Model-specific input options are passed through as keyword arguments. For example, video generation accepts `duration=5`; see the official model pages for each model's supported fields and constraints.
 
@@ -55,8 +55,9 @@ Per-model input params (checked client-side before submitting, see `cli.vidlab.M
 | `seedance-2.6` | 30 | 10 | 10 | yes | yes | yes | 720p/1080p/4k | 4-30 s |
 | `seedance-2.6-flash` | 10 | 5 | 5 | yes | yes | yes | 720p/1080p | 4-30 s |
 | `wan-4-prime`, `wan-4-preview` | 50 | 10 | 10 | yes | yes | yes | 480p/720p/1080p | 2-45 s |
+| `kling-4.0` | 10 | **1** (singular `video` field, no `videos` array) | **0** (refs dropped with a log line) | yes | **no** (native audio always) | no | 720p/1080p | 3-30 s |
 
-`aspect_ratio` values per model follow the same table (`muse-video-2-enhanced` takes no 21:9; `pixverse-v7` additionally 3:2/2:3; `adaptive` everywhere except magi-2/muse). A `generate_audio` kwarg on a model that takes no such field is dropped with a log line (both muse models always generate sound); everything else refuses locally.
+`aspect_ratio` values per model follow the same table (`muse-video-2-enhanced` takes no 21:9; `pixverse-v7` additionally 3:2/2:3; `adaptive` everywhere except magi-2/muse; `kling-4.0` takes only 16:9/9:16/1:1). A `generate_audio` kwarg on a model that takes no such field is dropped with a log line (the muse models and `kling-4.0` always generate sound); everything else refuses locally.
 
 `kling-4.5-preview` is intentionally left out until its Omni Reference support ships (today: text-to-video plus a single first-frame `image`/`end_image`; the adapter's image list already covers that).
 

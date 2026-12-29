@@ -42,9 +42,32 @@ Verified model examples:
 - `muse/video-2-0`: single model for create/edit/continue; reference images use `reference_images` (up to 20, cited as `@Image1`, `@Image2`, ... in the prompt), edits use `reference_videos`, continuations use `previous_video`; duration is 4-30 whole seconds, resolution is `720p` only. For an image-as-opening-frame request the adapter sends a single image as `first_frame_url` when the workflow is image-to-video, and as `reference_images` with workflow `r2v` (test CLI: `--image` selects first-frame, `--ref` selects `reference_images`).
 - Both examples accept an optional `callBackUrl` and can be polled through the unified task-details endpoint.
 
+## Validated reference-to-video models
+
+Validated against the docs.kie.ai OpenAPI schemas (2026-12-29) and encoded in
+`cli/kie.py` `MODEL_LIMITS`; every listed model is validated locally before
+submit (reference counts, resolution spelling, aspect value, duration bounds,
+audio-switch field). Models not listed keep the legacy pass-through.
+
+| Model slug | Preset | Duration | img / vid / aud refs | Audio switch |
+| --- | --- | --- | --- | --- |
+| `magi-2/reference-to-video` | 1080p only (lowercase) | 4-30 s | 10 / 5 / 5 (`reference_audio_urls`) | `generate_audio` |
+| `muse/video-2-0` | 720p only | 4-30 s or `-1` (auto) | 20 / 5 / 5 (`reference_audios`); aspect field is `ratio`, not `aspect_ratio` | none (sound always) |
+| `pixverse-v7/reference-to-video` | `quality`: 480p/720p/1080p/2k | 3-60 s | 30 (`image_references`, cited `@Image1`...) / 5 / 5 (`audio_references`, cited `@Audio1`...) | `generate_audio_switch` |
+| `kling-4.0/reference-to-video` | 720p/1080p/4k (lowercase) | 3-30 s | 10 (`image_urls`, cited `@image_1`...) / 5 / 3 (`voices`, cited `@Voice1`...) | none (native audio) |
+| `happywan/video` | 480P/720P/1080P (uppercase); auto aspect value is `adaptive` | 2-45 s or `-1` | 50 / 10 / 10 (`reference_audio_urls`) | `audio` |
+| `happywan/video-prime` | as above plus 4K (adds `UHD`/`DCI` aspects and HDR at 4K) | 2-45 s or `-1` | 50 / 10 / 10 (`reference_audio_urls`) | `audio` |
+
+The `audios` kwarg holds reference audio clips (local paths upload through
+the file-stream upload; URLs pass through) and lands in the per-model field
+above. Named-reference models (`audio_references`, `voices`) get positional
+names `Audio1`/`Voice1`... so a prompt can cite them. A model's missing
+audio-switch field is dropped with a log line; a wrong resolution/aspect/
+duration/count raises `CapabilityError` before the call.
+
 ## Manual video generation
 
-Use `test/test-kie-video.py` to generate an individual video. Repeat `--image` to provide multiple reference images where supported by the selected model; local image paths are uploaded automatically. `--prompt` accepts either literal text or a path to a UTF-8 text file. The output is saved as `tmp/kie-<model>-<n>.mp4` with an incrementing number to avoid overwriting existing videos.
+Use `test/test-kie-video.py` to generate an individual video. Repeat `--image` to provide multiple reference images where supported by the selected model; local image paths are uploaded automatically. Add `--ref-audio` (repeatable) for reference audio clips. `--prompt` accepts either literal text or a path to a UTF-8 text file. The output is saved as `tmp/kie-<model>-<n>.mp4` with an incrementing number to avoid overwriting existing videos.
 
 ```bash
 source venv/bin/activate

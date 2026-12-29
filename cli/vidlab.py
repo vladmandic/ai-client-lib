@@ -79,7 +79,11 @@ _RATIO_5 = ("16:9", "9:16", "1:1", "4:3", "3:4")
 # pages, cross-checked against GET /v1/models/{id}). Models not listed keep
 # the legacy behaviour: image lists pass through and image_mode is sent for
 # reference-to-video unless the model name contains "magi" (which refuses it).
+# max_audios == 0 marks models with no audio-reference fields (kling-4.0):
+# audio refs are dropped with a log line. max_videos == 1 marks models whose
+# wire schema takes only the singular `video` field (no `videos` array).
 MODEL_LIMITS: dict[str, ModelCaps] = {
+    "kling-4.0": ModelCaps(10, 1, 0, True, ("720p", "1080p"), ("16:9", "9:16", "1:1"), 3, 30, False, False),
     "magi-2": ModelCaps(10, 5, 5, False, ("1080p",), _RATIO_6, 4, 30, True, False),
     "muse-video-2": ModelCaps(20, 5, 5, True, ("720p",), _RATIO_6, 4, 30, False, False),
     "muse-video-2-enhanced": ModelCaps(10, 5, 5, True, ("1080p",), _RATIO_5, 4, 30, False, False),
@@ -308,10 +312,9 @@ class Vidlab(ProviderHttpClient):
         api_key: str,
     ) -> dict[str, Any]:
         references = image if isinstance(image, list) else [image] if image is not None else []
-        validation_image = references[0] if references else None
         # `video` is a reference clip on the reference-capable models, not a
         # video-to-video source: validate against the image inputs alone.
-        selected_workflow = validate_workflow_inputs(model, validation_image, None, workflow)
+        selected_workflow = validate_workflow_inputs(model, references[0] if references else None, None, workflow)
         if selected_workflow == "video-to-video":
             raise CapabilityError("VidLab video-to-video is not documented; use `video`/`videos` as a reference clip")
         if not prompt:
@@ -330,6 +333,11 @@ class Vidlab(ProviderHttpClient):
 
         limits = MODEL_LIMITS.get(model.lower())
         if limits is not None:
+            if audio_refs and limits.max_audios == 0:
+                # no audio-reference fields (kling-4.0); the song is re-muxed
+                # downstream anyway, so dropping preserves the outcome
+                log.info("model %s takes no audios; dropping %d reference audio(s)", model, len(audio_refs))
+                audio_refs = []
             self._validate_reference_counts(model, limits, references, clip_refs, audio_refs)
             self._validate_params(model, limits, input_data, end_image)
 
@@ -338,7 +346,12 @@ class Vidlab(ProviderHttpClient):
         if references:
             input_data["images"] = [self._prepare_file(reference, correlation_id, api_key) for reference in references]
         if clip_refs:
-            input_data["videos"] = [self._prepare_file(clip, correlation_id, api_key) for clip in clip_refs]
+            prepared = [self._prepare_file(clip, correlation_id, api_key) for clip in clip_refs]
+            if limits is not None and limits.max_videos == 1:
+                # single-clip models take the singular `video` field, no `videos` array
+                input_data["video"] = prepared[0]
+            else:
+                input_data["videos"] = prepared
         if audio_refs:
             input_data["audios"] = [self._prepare_file(audio, correlation_id, api_key) for audio in audio_refs]
         if end_image is not None:
@@ -403,7 +416,7 @@ class Vidlab(ProviderHttpClient):
             raise CapabilityError(f"VidLab model {model!r} takes no end_image")
         if "generate_audio" in input_data:
             if not limits.generate_audio:
-                # the model always generates sound anyway (both muse models),
+                # the model generates sound anyway (muse models, kling-4.0),
                 # so dropping the field preserves the call's outcome
                 log.info("model %s takes no generate_audio; dropping it", model)
                 del input_data["generate_audio"]

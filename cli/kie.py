@@ -1,4 +1,17 @@
-"""KIE Market API adapter for verified example models."""
+"""KIE Market API adapter for verified example models.
+
+Reference audio: the ``audios`` kwarg holds reference clips; local files are
+uploaded through the KIE file-stream upload first, https URLs pass through.
+Where they land depends on the model (``reference_audio_urls`` /
+``reference_audios`` / ``audio_references`` / ``voices``); the ``voices`` and
+``audio_references`` schemas name their entries ``Voice1``/``Audio1``… so a
+prompt can cite them positionally.
+
+MODEL_LIMITS records the input params of the reference-to-video models this
+app renders with (docs.kie.ai OpenAPI schemas, 2026-12-29); every listed model
+is validated locally so a mismatch raises CapabilityError before the call
+instead of KIE's 400/422. Models not listed keep the legacy passthrough.
+"""
 
 # Provider adapters intentionally keep parallel lifecycle methods.
 # pylint: disable=duplicate-code
@@ -6,10 +19,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import os
 import re
 import time
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
@@ -24,6 +39,119 @@ from .core import (
     extract_media_urls,
     validate_workflow_inputs,
 )
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCaps:
+    """Input params of one KIE reference-to-video model (docs.kie.ai OpenAPI)."""
+
+    max_images: int
+    max_videos: int
+    max_audios: int
+    preset_field: str  # "resolution", or "quality" for pixverse v7
+    resolutions: tuple[str, ...]
+    aspect_field: str  # "aspect_ratio", or "ratio" for muse
+    aspect_ratios: tuple[str, ...]
+    duration_min: int
+    duration_max: int
+    duration_auto: bool  # duration == -1 (model picks the length) is allowed
+    audio_switch: str | None  # bool field ("generate_audio" etc.); None = audio always on
+    audio_field: str  # where prepared reference audios land
+
+
+_RATIO_6 = ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+_PIXVERSE_RATIOS = ("auto", "16:9", "4:3", "3:2", "21:9", "1:1", "9:16", "3:4", "2:3")
+_HAPPYWAN_RATIOS = ("adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+_HAPPYWAN_PRIME_RATIOS = ("adaptive", "UHD", "DCI", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+
+MODEL_LIMITS: dict[str, ModelCaps] = {
+    "magi-2/reference-to-video": ModelCaps(
+        10,
+        5,
+        5,
+        "resolution",
+        ("1080p",),
+        "aspect_ratio",
+        _RATIO_6,
+        4,
+        30,
+        False,
+        "generate_audio",
+        "reference_audio_urls",
+    ),
+    "muse/video-2-0": ModelCaps(
+        20,
+        5,
+        5,
+        "resolution",
+        ("720p",),
+        "ratio",
+        (*_RATIO_6, "auto"),
+        4,
+        30,
+        True,
+        None,
+        "reference_audios",
+    ),
+    "pixverse-v7/reference-to-video": ModelCaps(
+        30,
+        5,
+        5,
+        "quality",
+        ("480p", "720p", "1080p", "2k"),
+        "aspect_ratio",
+        _PIXVERSE_RATIOS,
+        3,
+        60,
+        False,
+        "generate_audio_switch",
+        "audio_references",
+    ),
+    "kling-4.0/reference-to-video": ModelCaps(
+        10,
+        5,
+        3,
+        "resolution",
+        ("720p", "1080p", "4k"),
+        "aspect_ratio",
+        (*_RATIO_6, "auto"),
+        3,
+        30,
+        False,
+        None,
+        "voices",
+    ),
+    "happywan/video": ModelCaps(
+        50,
+        10,
+        10,
+        "resolution",
+        ("480P", "720P", "1080P"),
+        "aspect_ratio",
+        _HAPPYWAN_RATIOS,
+        2,
+        45,
+        True,
+        "audio",
+        "reference_audio_urls",
+    ),
+    "happywan/video-prime": ModelCaps(
+        50,
+        10,
+        10,
+        "resolution",
+        ("480P", "720P", "1080P", "4K"),
+        "aspect_ratio",
+        _HAPPYWAN_PRIME_RATIOS,
+        2,
+        45,
+        True,
+        "audio",
+        "reference_audio_urls",
+    ),
+}
 
 
 class Kie(ProviderHttpClient):
@@ -54,8 +182,9 @@ class Kie(ProviderHttpClient):
         record = self.resources.stats.start("submit")
         api_key = self._key_for_request()
         prepared_image, prepared_video = self._prepare_media(image, video, record.correlation_id, api_key)
+        prepared_audios = self._prepare_audios(kwargs.pop("audios", None), record.correlation_id, api_key)
         self._normalize_resolution(model, kwargs)
-        body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs)
+        body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs, prepared_audios)
         response = self._request("POST", "/api/v1/jobs/createTask", record.correlation_id, body, api_key, operation="submit")
         task_id = self._task_id(response)
         if task_id is None:
@@ -89,8 +218,9 @@ class Kie(ProviderHttpClient):
         record = self.resources.stats.start("submit_async")
         api_key = self._key_for_request()
         prepared_image, prepared_video = self._prepare_media(image, video, record.correlation_id, api_key)
+        prepared_audios = self._prepare_audios(kwargs.pop("audios", None), record.correlation_id, api_key)
         self._normalize_resolution(model, kwargs)
-        body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs)
+        body = self._body(model, prompt, prepared_image, prepared_video, workflow, kwargs, prepared_audios)
         body["callBackUrl"] = webhook
         response = self._request("POST", "/api/v1/jobs/createTask", record.correlation_id, body, api_key, operation="submit_async")
         task_id = self._task_id(response)
@@ -220,6 +350,22 @@ class Kie(ProviderHttpClient):
             self._prepare_one_media(video, correlation_id, api_key),
         )
 
+    def _prepare_audios(self, audios: Any, correlation_id: str, api_key: str) -> list[str]:
+        """Upload/normalize the ``audios`` kwarg (reference audio clips)."""
+        if audios is None:
+            return []
+        if isinstance(audios, (str, os.PathLike)):
+            audios = [audios]
+        if not isinstance(audios, list):
+            raise ValueError("KIE audios must be a path or a list of paths/URLs")
+        prepared: list[str] = []
+        for audio in audios:
+            item = self._prepare_one_media(audio, correlation_id, api_key)
+            if item is None:
+                raise ValueError("KIE audio references cannot be None")
+            prepared.append(item)
+        return prepared
+
     def _prepare_one_media(
         self,
         media: str | os.PathLike[str] | None,
@@ -260,11 +406,7 @@ class Kie(ProviderHttpClient):
             result = self._decode(response)
             try:
                 data = result.get("data") if isinstance(result, dict) else None
-                file_url = (
-                    data.get("downloadUrl") or data.get("fileUrl") or data.get("url")
-                    if isinstance(data, dict)
-                    else None
-                )
+                file_url = data.get("downloadUrl") or data.get("fileUrl") or data.get("url") if isinstance(data, dict) else None
                 if not file_url:
                     raise KeyError("downloadUrl/fileUrl")
                 return str(file_url)
@@ -304,19 +446,27 @@ class Kie(ProviderHttpClient):
         Sending ``ratio`` to a model that expects ``aspect_ratio`` makes KIE reject
         the task with "unsupported field: ratio" (e.g. ``wan/3-0-video``,
         ``happywan/video``, ``seedream``, ``minimax``, ``pixverse``). ``ratio``
-        stays only for the families that document it (``kling``, ``muse``); the
-        ``auto`` value maps to ``adaptive`` where that is the enum spelling.
+        stays only for the families that document it (older ``kling``,
+        ``muse``); ``kling-4.0`` documents ``aspect_ratio`` again. The ``auto``
+        value maps to ``adaptive`` where that is the enum spelling.
         """
         normalized_model = re.sub(r"[^a-z0-9]+", "", model.lower())
+        keeps_ratio = any(family in normalized_model for family in cls._RATIO_MODELS) and "kling40" not in normalized_model
         ratio = input_data.pop("ratio", None)
-        if ratio is None:
+        if keeps_ratio:
+            if ratio is None and "muse" in normalized_model and "aspect_ratio" in input_data:
+                ratio = input_data.pop("aspect_ratio")
+            if ratio is not None:
+                input_data["ratio"] = ratio
             return
-        if any(family in normalized_model for family in cls._RATIO_MODELS):
-            input_data["ratio"] = ratio
+        aspect = input_data.pop("aspect_ratio", None)
+        if ratio is not None and aspect is None:
+            aspect = ratio
+        if aspect is None:
             return
-        if any(family in normalized_model for family in cls._ADAPTIVE_MODELS):
-            ratio = "adaptive" if ratio == "auto" else ratio
-        input_data["aspect_ratio"] = ratio
+        if any(family in normalized_model for family in cls._ADAPTIVE_MODELS) and aspect == "auto":
+            aspect = "adaptive"
+        input_data["aspect_ratio"] = aspect
 
     @classmethod
     def _body(
@@ -327,6 +477,7 @@ class Kie(ProviderHttpClient):
         video: str | None,
         workflow: str | None,
         kwargs: dict[str, Any],
+        audios: list[str] | None = None,
     ) -> dict[str, Any]:
         references = image if isinstance(image, list) else [image] if image is not None else []
         validation_image = references[0] if references else None
@@ -352,6 +503,10 @@ class Kie(ProviderHttpClient):
                     input_data["first_frame_url"] = image_urls[0]
                 else:
                     input_data["reference_images"] = image_urls
+            elif "kling40" in normalized_model:
+                input_data["image_urls"] = image_urls
+            elif "pixversev7" in normalized_model:
+                input_data["image_references"] = [{"image_url": url, "ref_name": f"Image{index + 1}"} for index, url in enumerate(image_urls)]
             elif workflow == "reference-to-video":
                 input_data["reference_image_urls"] = image_urls
             elif "banana" in model.lower() or "z-image" in model.lower():
@@ -369,7 +524,76 @@ class Kie(ProviderHttpClient):
             if not video_url.startswith(("http://", "https://", "oss://")):
                 raise CapabilityError("KIE video workflows require a public video URL")
             input_data["video_urls"] = [video_url]
+        if audios:
+            cls._place_audios(model, input_data, audios)
+        cls._apply_model_limits(model, input_data)
         return {"model": model, "input": input_data}
+
+    @classmethod
+    def _place_audios(cls, model: str, input_data: dict[str, Any], audios: list[str]) -> None:
+        """Place prepared reference-audio URLs where this model expects them.
+
+        Named-reference schemas get positional names a prompt can cite:
+        ``audio_references`` entries ``Audio1``/``Audio2``… (``@Audio1``),
+        ``voices`` entries ``Voice1``/``Voice2``… (``@Voice1``).
+        """
+        caps = MODEL_LIMITS.get(model)
+        if caps is None:
+            input_data["audios"] = list(audios)
+            return
+        if len(audios) > caps.max_audios:
+            raise CapabilityError(f"{model} takes at most {caps.max_audios} reference audio(s), got {len(audios)}")
+        if caps.audio_field == "audio_references":
+            input_data["audio_references"] = [{"audio_url": url, "ref_name": f"Audio{index + 1}"} for index, url in enumerate(audios)]
+        elif caps.audio_field == "voices":
+            input_data["voices"] = [{"audio_url": url, "name": f"Voice{index + 1}"} for index, url in enumerate(audios)]
+        else:
+            input_data[caps.audio_field] = list(audios)
+
+    @classmethod
+    def _apply_model_limits(cls, model: str, input_data: dict[str, Any]) -> None:
+        """Validate params against the model's verified caps before the call.
+
+        Reference counts, resolution (canonical spelling per model's case is
+        rewritten; mismatch raises), aspect-ratio value, duration bounds
+        (``-1`` where the model allows an auto length), and the audio-switch
+        field (dropped with a log line when the model has no such field).
+        """
+        caps = MODEL_LIMITS.get(model)
+        if caps is None:
+            return
+        for field in ("reference_image_urls", "reference_images", "image_urls", "image_references"):
+            value = input_data.get(field)
+            if isinstance(value, list) and len(value) > caps.max_images:
+                raise CapabilityError(f"{model} takes at most {caps.max_images} reference image(s)")
+        for field in ("video_urls", "reference_video_urls"):
+            value = input_data.get(field)
+            if isinstance(value, list) and len(value) > caps.max_videos:
+                raise CapabilityError(f"{model} takes at most {caps.max_videos} reference video(s)")
+        preset = input_data.get(caps.preset_field)
+        if isinstance(preset, str):
+            canonical = next((item for item in caps.resolutions if item.lower() == preset.lower()), None)
+            if canonical is None:
+                raise CapabilityError(f"{model} {caps.preset_field} must be one of {'/'.join(caps.resolutions)}")
+            input_data[caps.preset_field] = canonical
+        aspect = input_data.get(caps.aspect_field)
+        if isinstance(aspect, str) and aspect not in caps.aspect_ratios:
+            raise CapabilityError(f"{model} {caps.aspect_field} must be one of {'/'.join(caps.aspect_ratios)}")
+        duration = input_data.get("duration")
+        if isinstance(duration, int) and not isinstance(duration, bool):
+            if duration == -1 and not caps.duration_auto:
+                raise CapabilityError(f"{model} duration must be between {caps.duration_min} and {caps.duration_max}")
+            if duration != -1 and not caps.duration_min <= duration <= caps.duration_max:
+                raise CapabilityError(f"{model} duration must be between {caps.duration_min} and {caps.duration_max}")
+        for field in ("generate_audio", "generate_audio_switch", "audio"):
+            if field not in input_data:
+                continue
+            if field == caps.audio_switch:
+                if not isinstance(input_data[field], bool):
+                    raise CapabilityError(f"{model} {field} must be a boolean")
+            else:
+                log.info("model %s takes no %s; dropping it", model, field)
+                input_data.pop(field)
 
     @staticmethod
     def _task_id(response: Any) -> str | None:
@@ -384,12 +608,7 @@ class Kie(ProviderHttpClient):
     @staticmethod
     def _extract_error(response: Any) -> str:
         if isinstance(response, dict):
-            return str(
-                response.get("msg")
-                or response.get("message")
-                or response.get("failMsg")
-                or "KIE request failed"
-            )
+            return str(response.get("msg") or response.get("message") or response.get("failMsg") or "KIE request failed")
         return "KIE request failed"
 
     @staticmethod
